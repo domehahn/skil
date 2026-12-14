@@ -68,6 +68,14 @@ type SecurityEvidenceV1 struct {
 	IssuedAt        time.Time             `json:"issued_at" yaml:"issued_at"`
 	ExpiresAt       time.Time             `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
 	EvidenceDigest  string                `json:"evidence_digest" yaml:"evidence_digest"`
+
+	// Pipeline members (see pipeline.go). Optional for the legacy constructor; not part of
+	// ComputeEvidenceDigest (kept stable for skgate/SkillForge) but covered by the DSSE signature.
+	Checks       []CheckV1      `json:"checks,omitempty" yaml:"checks,omitempty"`
+	Findings     []FindingV1    `json:"findings,omitempty" yaml:"findings,omitempty"`
+	Dependencies []DependencyV1 `json:"dependencies,omitempty" yaml:"dependencies,omitempty"`
+	Evaluation   *EvaluationV1  `json:"evaluation,omitempty" yaml:"evaluation,omitempty"`
+	Pipeline     *PipelineV1    `json:"pipeline,omitempty" yaml:"pipeline,omitempty"`
 }
 
 // SignedEvidenceV1 wraps SecurityEvidenceV1 in a DSSE envelope.

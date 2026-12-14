@@ -1,0 +1,431 @@
+package cli
+
+import (
+	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+
+	"github.com/domehahn/skil/internal/artifact"
+	"github.com/domehahn/skil/internal/evidence"
+	"github.com/domehahn/skil/internal/evidence/tss"
+	"github.com/domehahn/skil/internal/signing"
+	"github.com/domehahn/skil/internal/verification"
+	"github.com/domehahn/skil/pkg/skil"
+)
+
+const evidenceUsage = `usage:
+  skil evidence build <package.tgz> --runner-id ID --output unsigned.json [analysis flags] [--trusted-keys authors.json --package-signature f --provenance f] [--eval-result f]
+  skil evidence sign <unsigned.json> (--signing-key key.pem | --signing-service URL --runner-key runner.pem --trusted-keys signer.json) --output evidence.dsse.json [--format dsse|in-toto]
+  skil evidence emit <package.tgz> ... (build + sign with --signing-key; development/CI use, see docs/EVIDENCE_PIPELINE.md)
+  skil evidence verify <evidence.dsse.json> --trusted-keys signer.json (--package pkg.tgz | --subject-digest sha256:HEX) [--scan-result f] [--require-complete] [--at RFC3339]
+  skil evidence tss serve --signing-key key.pem --runner-keys runners.json [--listen 127.0.0.1:8443]   (reference Trusted Signing Service, NOT hardened)
+  skil evidence sign <skill> --sarif report.sarif --signing-key key.pem   (legacy SARIF bundle signing)`
+
+func (a *App) evidenceRouter(args []string) (int, bool) {
+	if len(args) == 0 {
+		return 0, false
+	}
+	switch args[0] {
+	case "build":
+		return a.evidenceBuild(args[1:]), true
+	case "emit":
+		return a.evidenceEmit(args[1:]), true
+	case "verify":
+		return a.evidenceVerify(args[1:]), true
+	case "tss":
+		return a.evidenceTSS(args[1:]), true
+	case "sign":
+		for _, s := range args[1:] {
+			if s == "--sarif" || s == "-sarif" || strings.HasPrefix(s, "--sarif=") {
+				return 0, false // legacy SARIF bundle signing
+			}
+		}
+		return a.evidenceSign(args[1:]), true
+	}
+	return 0, false
+}
+
+func loadTrustedKeys(path string) (map[string]string, error) {
+	if path == "" {
+		return nil, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	m := map[string]string{}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return nil, fmt.Errorf("trusted keys must be a JSON object {key_id: base64 raw Ed25519 public key}: %w", err)
+	}
+	return m, evidence.ParseTrustedKeys(m)
+}
+
+type builtEvidence struct {
+	Evidence  *evidence.SecurityEvidenceV1
+	ScanBytes []byte
+}
+
+type buildFlags struct {
+	analysis    analysisFlags
+	runnerID    *string
+	output      *string
+	scanOutput  *string
+	expiresIn   *time.Duration
+	trustedKeys *string
+	packageSig  *string
+	provenance  *string
+	evalResult  *string
+}
+
+func (a *App) bindBuildFlags(fs *flag.FlagSet) buildFlags {
+	return buildFlags{
+		runnerID:    fs.String("runner-id", "", "identity of the independent runner executing the pipeline (required)"),
+		output:      fs.String("output", "", "unsigned evidence file"),
+		scanOutput:  fs.String("scan-output", "", "write the scan result whose digest is recorded in the evidence"),
+		expiresIn:   fs.Duration("expires-in", evidence.DefaultTTL, "evidence validity (max 90 days)"),
+		trustedKeys: fs.String("trusted-keys", "", "JSON {key_id: base64 public key} of AUTHOR keys used to verify the package signature and provenance"),
+		packageSig:  fs.String("package-signature", "", "detached package signature (skil package sign)"),
+		provenance:  fs.String("provenance", "", "signed DSSE provenance (skil provenance create)"),
+		evalResult:  fs.String("eval-result", "", "skil eval result JSON produced by a non-mock runtime and bound to this package digest"),
+	}
+}
+
+// buildEvidence runs the required checks on the package and assembles unsigned evidence. The scan runs in this
+// process; nothing the artifact author supplies is trusted as a check result.
+func (a *App) buildEvidence(ctx context.Context, source string, bf buildFlags) (*builtEvidence, error) {
+	if *bf.runnerID == "" {
+		return nil, errors.New("--runner-id is required")
+	}
+	if strings.Contains(source, "://") {
+		return nil, errors.New("evidence is built from a local package file only")
+	}
+	info, err := os.Stat(source)
+	if err != nil {
+		return nil, err
+	}
+	if info.IsDir() {
+		return nil, errors.New("evidence subject is the package digest: pass a .tgz/.zip built with `skil package build`")
+	}
+	art, err := artifact.Load(source, artifact.Options{})
+	if err != nil {
+		return nil, err
+	}
+	if art.PackageDigest == "" {
+		return nil, errors.New("evidence requires a packaged artifact (.tgz or .zip)")
+	}
+	scan, contract, err := a.performScanConfigured(ctx, source, "", bf.analysis)
+	if err != nil {
+		return nil, err
+	}
+	if scan.Artifact.PackageDigest != art.PackageDigest {
+		return nil, errors.New("package changed while it was being analysed")
+	}
+	scanBytes, err := json.MarshalIndent(scan, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	scanSum := sha256.Sum256(scanBytes)
+	in := evidence.PipelineInputs{
+		Scan: scan, ContractPresent: contract != nil, RunnerID: *bf.runnerID,
+		ScanResultDigest: "sha256:" + hex.EncodeToString(scanSum[:]),
+		ArtifactName:     art.Name, Now: time.Now(), TTL: *bf.expiresIn,
+		Verification: evidence.VerificationSummaryV1{Mismatches: []string{"no skill contract: declared-vs-observed not verified"}},
+	}
+	if contract != nil {
+		in.ArtifactName, in.ArtifactVersion = contract.Skill.Name, contract.Skill.Version
+		res := verification.Verify(*contract, scan.Findings, scan.Observations)
+		in.Verification = evidence.VerificationSummaryV1{Mismatches: []string{}}
+		for _, m := range res.Mismatches {
+			in.Verification.Mismatches = append(in.Verification.Mismatches, fmt.Sprintf("%s: %s", m.Capability, m.Kind))
+		}
+		in.Verification.DeclaredVsObservedMatch = res.Status != skil.StatusFail && len(res.Mismatches) == 0
+	}
+	if *bf.evalResult != "" {
+		var er skil.EvalResult
+		if err := readStructured(*bf.evalResult, &er, "eval-result-v1.schema.json"); err != nil {
+			return nil, err
+		}
+		in.Eval, in.EvalDigest = &er, "sha256:"+evidence.EvalDigest(er)
+	}
+	trusted, err := loadTrustedKeys(*bf.trustedKeys)
+	if err != nil {
+		return nil, err
+	}
+	if *bf.packageSig != "" {
+		var st skil.PackageStatement
+		if err := readStructured(*bf.packageSig, &st); err != nil {
+			return nil, err
+		}
+		in.PackageSig = evidence.VerifyPackageSignature(&st, art.PackageDigest, trusted)
+	}
+	if *bf.provenance != "" {
+		var pv skil.Provenance
+		if err := readStructured(*bf.provenance, &pv, "provenance-v1.schema.json"); err != nil {
+			return nil, err
+		}
+		in.Provenance = evidence.VerifyProvenanceProof(&pv, art.PackageDigest, trusted)
+	}
+	ev, err := evidence.BuildPipelineEvidence(in)
+	if err != nil {
+		return nil, err
+	}
+	if *bf.scanOutput != "" {
+		if err := os.WriteFile(*bf.scanOutput, scanBytes, 0o600); err != nil {
+			return nil, err
+		}
+	}
+	return &builtEvidence{Evidence: ev, ScanBytes: scanBytes}, nil
+}
+
+func (a *App) evidenceBuild(args []string) int {
+	fs := newFlags("evidence build", a.Err)
+	bf := a.bindBuildFlags(fs)
+	bf.analysis = bindAnalysisFlags(fs)
+	if code := parse(fs, args, 1); code != ExitOK {
+		return code
+	}
+	if *bf.analysis.listDomains {
+		return ExitOK
+	}
+	built, err := a.buildEvidence(context.Background(), fs.Arg(0), bf)
+	if err != nil {
+		return a.inputError(err)
+	}
+	return a.writeEvidenceJSON(*bf.output, built.Evidence)
+}
+
+func (a *App) writeEvidenceJSON(path string, v any) int {
+	writer, closeFn, err := outputWriter(a.Out, path)
+	if err != nil {
+		return a.inputError(err)
+	}
+	defer closeFn()
+	return boolCode(writeJSON(writer, v), a)
+}
+
+func (a *App) evidenceEmit(args []string) int {
+	fs := newFlags("evidence emit", a.Err)
+	bf := a.bindBuildFlags(fs)
+	bf.analysis = bindAnalysisFlags(fs)
+	signingKey := fs.String("signing-key", "", "PKCS#8 PEM Ed25519 evidence-signing key (must not be an author key)")
+	format := fs.String("format", evidence.FormatDSSE, "dsse (skgate/SkillForge payloadType) or in-toto")
+	if code := parse(fs, args, 1); code != ExitOK {
+		return code
+	}
+	if *signingKey == "" {
+		return a.inputError(errors.New("--signing-key is required (use `evidence build` + `evidence sign --signing-service` for the production split)"))
+	}
+	built, err := a.buildEvidence(context.Background(), fs.Arg(0), bf)
+	if err != nil {
+		return a.inputError(err)
+	}
+	signer, err := evidence.NewFileSigner(*signingKey)
+	if err != nil {
+		return a.inputError(err)
+	}
+	env, err := evidence.Seal(built.Evidence, signer, *format, time.Now())
+	if err != nil {
+		return a.inputError(err)
+	}
+	return a.writeEvidenceJSON(*bf.output, env)
+}
+
+func (a *App) evidenceSign(args []string) int {
+	fs := newFlags("evidence sign", a.Err)
+	signingKey := fs.String("signing-key", "", "PKCS#8 PEM Ed25519 evidence-signing key")
+	service := fs.String("signing-service", "", "Trusted Signing Service base URL")
+	runnerKey := fs.String("runner-key", "", "runner PEM key used for the run proof (with --signing-service)")
+	trustedKeys := fs.String("trusted-keys", "", "signer public key(s) used to verify the service response")
+	format := fs.String("format", evidence.FormatDSSE, "dsse or in-toto")
+	output := fs.String("output", "", "signed evidence envelope")
+	authors := fs.String("author-key-id", "", "comma-separated additional author key ids the signer must differ from")
+	if code := parse(fs, args, 1); code != ExitOK {
+		return code
+	}
+	data, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		return a.inputError(err)
+	}
+	var ev evidence.SecurityEvidenceV1
+	if err := json.Unmarshal(data, &ev); err != nil {
+		return a.inputError(fmt.Errorf("unsigned evidence: %w", err))
+	}
+	if (*signingKey == "") == (*service == "") {
+		return a.inputError(errors.New("exactly one of --signing-key or --signing-service is required"))
+	}
+	if ev.Pipeline != nil {
+		ev.Pipeline.PackageSignerKeyIDs = append(ev.Pipeline.PackageSignerKeyIDs, splitNonEmpty(*authors)...)
+	}
+	if *signingKey != "" {
+		signer, err := evidence.NewFileSigner(*signingKey)
+		if err != nil {
+			return a.inputError(err)
+		}
+		env, err := evidence.Seal(&ev, signer, *format, time.Now())
+		if err != nil {
+			return a.inputError(err)
+		}
+		return a.writeEvidenceJSON(*output, env)
+	}
+	if *runnerKey == "" || *trustedKeys == "" || ev.Pipeline == nil {
+		return a.inputError(errors.New("--signing-service requires --runner-key and --trusted-keys (the service public key; its response is verified before it is written)"))
+	}
+	u, err := url.Parse(*service)
+	if err != nil || (u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname()))) {
+		return a.inputError(errors.New("--signing-service must be https (plain http only to a loopback address)"))
+	}
+	priv, err := signing.LoadPrivateKey(*runnerKey)
+	if err != nil {
+		return a.inputError(err)
+	}
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return a.internalError(err)
+	}
+	// The exact bytes submitted are what the proof covers.
+	body, _ := json.Marshal(&ev)
+	proof := tss.NewProof(ev.Pipeline.RunnerID, priv, body, ev.Subject.Digest, *format, time.Now(), hex.EncodeToString(nonce))
+	env, err := tss.Request(&http.Client{Timeout: 30 * time.Second}, strings.TrimRight(*service, "/")+"/v1/sign",
+		tss.SignRequest{Evidence: body, Format: *format, Proof: proof})
+	if err != nil {
+		return a.inputError(err)
+	}
+	keys, err := loadTrustedKeys(*trustedKeys)
+	if err != nil {
+		return a.inputError(err)
+	}
+	if _, err := evidence.VerifyPipelineEnvelope(env, keys, ev.Subject.Digest, time.Now()); err != nil {
+		return a.inputError(fmt.Errorf("signing service response rejected: %w", err))
+	}
+	return a.writeEvidenceJSON(*output, env)
+}
+
+func isLoopbackHost(h string) bool { return h == "127.0.0.1" || h == "::1" || h == "localhost" }
+
+func (a *App) evidenceVerify(args []string) int {
+	fs := newFlags("evidence verify", a.Err)
+	trustedKeys := fs.String("trusted-keys", "", "JSON {key_id: base64 public key} of trusted EVIDENCE signers")
+	pkg := fs.String("package", "", "package whose sha256 is the expected subject digest")
+	subject := fs.String("subject-digest", "", "expected subject digest sha256:HEX")
+	scanResult := fs.String("scan-result", "", "scan result file; its digest must equal pipeline.scan_result_digest")
+	requireComplete := fs.Bool("require-complete", false, "exit 1 unless complete=true")
+	at := fs.String("at", "", "verify as of this RFC 3339 time (default now)")
+	if code := parse(fs, args, 1); code != ExitOK {
+		return code
+	}
+	keys, err := loadTrustedKeys(*trustedKeys)
+	if err != nil || len(keys) == 0 {
+		return a.inputError(errors.New("--trusted-keys with at least one key is required"))
+	}
+	expect := *subject
+	if *pkg != "" {
+		art, err := artifact.Load(*pkg, artifact.Options{})
+		if err != nil || art.PackageDigest == "" {
+			return a.inputError(errors.New("--package must be a readable .tgz/.zip"))
+		}
+		expect = "sha256:" + art.PackageDigest
+	}
+	now := time.Now()
+	if *at != "" {
+		if now, err = time.Parse(time.RFC3339, *at); err != nil {
+			return a.inputError(err)
+		}
+	}
+	data, err := os.ReadFile(fs.Arg(0))
+	if err != nil {
+		return a.inputError(err)
+	}
+	var env evidence.SignedEvidenceV1
+	if err := json.Unmarshal(data, &env); err != nil {
+		return a.inputError(err)
+	}
+	ev, err := evidence.VerifyPipelineEnvelope(&env, keys, expect, now)
+	if err != nil {
+		fmt.Fprintln(a.Err, "evidence INVALID:", err)
+		return ExitGateFail
+	}
+	if *scanResult != "" {
+		raw, err := os.ReadFile(*scanResult)
+		if err != nil {
+			return a.inputError(err)
+		}
+		sum := sha256.Sum256(raw)
+		if "sha256:"+hex.EncodeToString(sum[:]) != ev.Pipeline.ScanResultDigest {
+			fmt.Fprintln(a.Err, "evidence INVALID: scan result does not match the digest recorded in the evidence")
+			return ExitGateFail
+		}
+	}
+	if code := boolCode(writeJSON(a.Out, map[string]any{
+		"valid": true, "complete": ev.Complete, "subject": ev.Subject.Digest, "signer_key_id": ev.Pipeline.SignerKeyID,
+		"expires_at": ev.ExpiresAt, "scan_status": ev.Scan.Status, "scan_verdict": ev.Scan.Verdict, "checks": ev.Checks,
+	}), a); code != ExitOK {
+		return code
+	}
+	if *requireComplete && !ev.Complete {
+		fmt.Fprintln(a.Err, "evidence is valid but complete=false")
+		return ExitGateFail
+	}
+	return ExitOK
+}
+
+func (a *App) evidenceTSS(args []string) int {
+	if len(args) == 0 || args[0] != "serve" {
+		fmt.Fprintln(a.Err, evidenceUsage)
+		return ExitInput
+	}
+	fs := newFlags("evidence tss serve", a.Err)
+	key := fs.String("signing-key", "", "evidence-signing key (held by the service operator, never by authors or runners)")
+	runners := fs.String("runner-keys", "", "JSON {runner_id: base64 public key}")
+	listen := fs.String("listen", "127.0.0.1:8443", "listen address (reference service: loopback only unless you add TLS in front)")
+	if code := parse(fs, args[1:], 0); code != ExitOK {
+		return code
+	}
+	signer, err := evidence.NewFileSigner(*key)
+	if err != nil {
+		return a.inputError(err)
+	}
+	rk, err := loadTrustedKeys(*runners)
+	if err != nil || len(rk) == 0 {
+		return a.inputError(errors.New("--runner-keys with at least one runner is required"))
+	}
+	runnerKeys := map[string]ed25519.PublicKey{}
+	for id, k := range rk {
+		b, _ := base64.StdEncoding.DecodeString(k)
+		runnerKeys[id] = ed25519.PublicKey(b)
+	}
+	svc := &tss.Service{Signer: signer, Runners: runnerKeys}
+	ln, err := net.Listen("tcp", *listen)
+	if err != nil {
+		return a.inputError(err)
+	}
+	if host, _, _ := net.SplitHostPort(ln.Addr().String()); !isLoopbackHost(host) {
+		_ = ln.Close()
+		return a.inputError(errors.New("the reference signing service listens on loopback only; put a TLS-terminating proxy in front for anything else"))
+	}
+	fmt.Fprintf(a.Err, "reference Trusted Signing Service (NOT hardened) listening on %s, signer %s\n", ln.Addr(), signer.KeyID())
+	srv := &http.Server{Handler: svc.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
+	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
+		return a.internalError(err)
+	}
+	return ExitOK
+}
+
+// keygen is a deliberately separate, development/test-only key generator. Production evidence-signing keys are
+// created and held by the Trusted Signing Service operator (HSM/KMS), never by the evidence commands.
+func (a *App) keygen(args []string) int {
+	fmt.Fprintln(a.Err, "skil keygen: DEVELOPMENT/TEST key generation only; production evidence keys belong to the Trusted Signing Service operator")
+	return a.key(append([]string{"generate"}, args...))
+}
