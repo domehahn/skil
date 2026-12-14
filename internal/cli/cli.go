@@ -224,6 +224,8 @@ Usage:
   skil uninstall <name> --destination dir [--lock agent-skills.lock]
   skil lock verify <skill.tgz> --lock agent-skills.lock
   skil evidence sign <skill> --sarif report.sarif --signing-key key.pem --output evidence.json
+  skil evidence build|sign|emit|verify|tss  (signed SecurityEvidenceV1 pipeline; see docs/EVIDENCE_PIPELINE.md)
+  skil keygen --output key.pem  (development/test only)
   skil policy init --output .skil/policy.yaml
   skil policy check <skill> --policy file [--eval-result file] [--package-signature file] [--attestation file] [--provenance file] [analysis flags]
   skil baseline create <skill> [--output file] [--approved-by name] [--reason text]
@@ -1231,8 +1233,11 @@ func splitNonEmpty(value string) []string {
 }
 
 func (a *App) evidence(args []string) int {
+	if code, handled := a.evidenceRouter(args); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] != "sign" {
-		fmt.Fprintln(a.Err, "usage: skil evidence sign <skill> --sarif report.sarif --signing-key key.pem --output evidence.json")
+		fmt.Fprintln(a.Err, evidenceUsage)
 		return ExitInput
 	}
 	fs := newFlags("evidence sign", a.Err)

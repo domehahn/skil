@@ -2,6 +2,7 @@
 
 ## Unreleased — Continuous Agentic Assurance
 
+- Added the signed SecurityEvidenceV1 pipeline (`skil evidence build|sign|emit|verify|tss`, `skil keygen`, `docs/EVIDENCE_PIPELINE.md`): `complete` is derived only from required checks that actually executed, the evidence signer must differ from the package/provenance signers, and a reference Trusted Signing Service interface is provided (skil#130).
 - Added digest-bound authorization constraints, lifecycle continuity states, child `AssuranceContext` delta closure, and bounded evidence-backed delegation escalation detection.
 - Added per-unit work accounting, hierarchical child budgets, explicit result receive/validate/commit/complete states, and truthful runtime-derived observer identity.
 - Added original effect-oracle loss-of-control evaluation and runtime evidence promotion that requires observer/runtime identity for `VERIFIED`.

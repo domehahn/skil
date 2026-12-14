@@ -123,7 +123,29 @@
     "evidence_digest": {
       "type": "string",
       "pattern": "^sha256:[a-f0-9]{64}$"
-    }
+    },
+    "checks": {
+      "type": "array",
+      "description": "Evidence pipeline: every required check with its real outcome (docs/EVIDENCE_PIPELINE.md). complete is derived from these only.",
+      "items": {
+        "type": "object",
+        "required": ["id", "required", "outcome", "tool", "tool_version"],
+        "properties": {
+          "id": { "type": "string" },
+          "required": { "type": "boolean" },
+          "outcome": { "type": "string", "enum": ["executed", "skipped", "failed"] },
+          "detail": { "type": "string" },
+          "tool": { "type": "string" },
+          "tool_version": { "type": "string" },
+          "result_digest": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "findings": { "type": "array", "items": { "type": "object" } },
+    "dependencies": { "type": "array", "items": { "type": "object" } },
+    "evaluation": { "type": "object" },
+    "pipeline": { "type": "object" }
   },
   "additionalProperties": false
 }
