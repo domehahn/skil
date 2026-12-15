@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parent.parent
 NO_PG = False
 
 SEL = './internal/evidence ./internal/cli'
+TSS = './internal/evidence/tss ./internal/cli'
 
 M = [
     ('open: payload type not checked', 'internal/evidence/verified_evaluation.go', 'if env.PayloadType != VerifiedEvaluationPayloadType {', 'if false {', SEL, False),
@@ -40,7 +41,28 @@ M = [
     ('cli: the skil result file is still accepted', 'internal/cli/evidence_pipeline.go', 'if *bf.evalResult != "" {', 'if false {', SEL, False),
     ('cli: verifier key may be an author key', 'internal/cli/evidence_pipeline.go', 'if _, isAuthor := trusted[id]; isAuthor {', 'if false {', SEL, False),
     ('cli: evaluation not bound to the package/tree', 'internal/cli/evidence_pipeline.go', 'if err := opened.BindTo("sha256:"+art.PackageDigest, treeDigest); err != nil {', 'if false {', SEL, False),
-    ('cli: verifier flags without an evaluation accepted', 'internal/cli/evidence_pipeline.go', '} else if *bf.verifierKeys != "" || *bf.requireNative {', '} else if false {', SEL, False),
+    ('cli: verifier flags without an evaluation accepted', 'internal/cli/evidence_pipeline.go', '} else if *bf.verifierKeys != "" || *bf.allowNonNative {', '} else if false {', SEL, False),
+    # cycle 2: hardened Trusted Signing Service
+    ('tss: mTLS identity not bound to the proof', 'internal/evidence/tss/hardened.go', 'if peer == nil || peer.RunnerID != req.Proof.RunnerID || peer.Workload == "" || peer.Workload != req.Proof.WorkloadID {', 'if false {', TSS, False),
+    ('tss: unknown runner key accepted', 'internal/evidence/tss/hardened.go', 'if !ok {\n\t\treturn nil, errors.New("unknown runner key")', 'if false {\n\t\treturn nil, errors.New("unknown runner key")', TSS, False),
+    ('tss: revoked runner key active', 'internal/evidence/tss/hardened.go', 'if e.Revoked {\n\t\treturn false', 'if false {\n\t\treturn false', TSS, False),
+    ('tss: key before not_before accepted', 'internal/evidence/tss/hardened.go', 't.Before(nb) {', 'false {', TSS, False),
+    ('tss: key after not_after accepted', 'internal/evidence/tss/hardened.go', 't.After(na) {', 'false {', TSS, False),
+    ('tss: purpose not required', 'internal/evidence/tss/hardened.go', 'if !slices.Contains(re.Purposes, PurposeSignEvidence) {', 'if false {', TSS, False),
+    ('tss: runner version/workload not registered accepted', 'internal/evidence/tss/hardened.go', 'if !slices.Contains(re.Versions, req.Proof.RunnerVersion) || !slices.Contains(re.Workloads, req.Proof.WorkloadID) {', 'if false {', TSS, False),
+    ('tss: stale proof accepted', 'internal/evidence/tss/hardened.go', 'now.Sub(issued) > skew ||', 'false ||', TSS, False),
+    ('tss: future proof accepted', 'internal/evidence/tss/hardened.go', '|| issued.Sub(now) > skew {', '|| false {', TSS, False),
+    ('tss: short nonce accepted', 'internal/evidence/tss/hardened.go', 'if len(req.Proof.Nonce) < 16 ||', 'if false ||', TSS, False),
+    ('tss: proof signature not verified', 'internal/evidence/tss/hardened.go', 'derr != nil || !ed25519.Verify(pub,', 'derr != nil && !ed25519.Verify(pub,', TSS, False),
+    ('tss: evidence runner id not bound to the prover', 'internal/evidence/tss/hardened.go', 'ev.Pipeline.RunnerID != req.Proof.RunnerID {', 'false {', TSS, False),
+    ('tss: revoked runner key signs', 'internal/evidence/tss/hardened.go', 'case slices.Contains(rev.Keys, req.Proof.KeyID):', 'case false:', TSS, False),
+    ('tss: revoked package digest signs', 'internal/evidence/tss/hardened.go', 'case slices.Contains(rev.Subjects, ev.Subject.Digest):', 'case false:', TSS, False),
+    ('tss: revoked evidence signs', 'internal/evidence/tss/hardened.go', 'case slices.Contains(rev.Evidence, evSum) || slices.Contains(rev.Evidence, ev.EvidenceDigest):', 'case false:', TSS, False),
+    ('tss: revoked skill version signs', 'internal/evidence/tss/hardened.go', 'case ev.Subject.Name != "" && slices.Contains(rev.Skills, ev.Subject.Name+"@"+ev.Subject.Version):', 'case false:', TSS, False),
+    ('tss: replayed proof accepted', 'internal/evidence/tss/hardened.go', '} else if already {', '} else if false {', TSS, False),
+    ('tss: scan result digest not bound', 'internal/evidence/tss/hardened.go', 'if sha(in.ScanResult) != ev.Pipeline.ScanResultDigest {', 'if false {', TSS, False),
+    ('tss: scan result of another package accepted', 'internal/evidence/tss/hardened.go', 'if "sha256:"+scan.Artifact.PackageDigest != ev.Subject.Digest {', 'if false {', TSS, False),
+    ('tss: evaluation not re-bound to the package', 'internal/evidence/tss/hardened.go', 'if err := opened.BindTo(ev.Subject.Digest, ev.Subject.TreeDigest); err != nil {', 'if false {', TSS, False),
     ('skil result: null violations (the schema bug)', 'internal/eval/runtime.go', 'violations := append(append([]string{}, taskViolations...), policyViolations...)', 'violations := append(append([]string(nil), taskViolations...), policyViolations...)', SEL, False),
 ]
 
