@@ -82,6 +82,9 @@ func PrepareForSigning(ev *SecurityEvidenceV1, keyID string, pub ed25519.PublicK
 	if err := CheckSeparation(keyID, ev.AuthorKeyIDs()); err != nil {
 		return nil, err
 	}
+	if ev.Pipeline.EvaluationVerifierKeyID != "" && ev.Pipeline.EvaluationVerifierKeyID == keyID {
+		return nil, fmt.Errorf("separation of duties violated: evidence signer %s is the evaluation-verifier key", keyID)
+	}
 	cp := *ev
 	pl := *ev.Pipeline
 	pl.SignerKeyID = keyID

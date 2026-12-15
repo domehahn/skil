@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/domehahn/skil/internal/evidence/vetest"
 	"github.com/domehahn/skil/internal/signing"
 	"github.com/domehahn/skil/pkg/skil"
 )
@@ -34,13 +35,33 @@ func okProof(ids ...string) AuthorProof {
 	return AuthorProof{Supplied: true, Verified: true, BoundToDigest: true, KeyIDs: ids, PayloadDigest: "sha256:" + strings.Repeat("1", 64)}
 }
 
+const treeHex = "sha256:cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"
+
+var veKey = func() ed25519.PrivateKey { _, k, _ := ed25519.GenerateKey(rand.Reader); return k }()
+
+// openVE signs and opens a Verified Evaluation of the test package (optionally bent by mutate); it panics on a refusal so tests that expect one
+// use openVEErr.
+func openVE(mutate func(map[string]any)) *OpenedVerifiedEvaluation {
+	o, err := openVEErr(mutate)
+	if err != nil {
+		panic(err)
+	}
+	return o
+}
+
+func openVEErr(mutate func(map[string]any)) (*OpenedVerifiedEvaluation, error) {
+	ve := vetest.Positive("sha256:"+pkgHex, treeHex, t0)
+	if mutate != nil {
+		mutate(ve)
+	}
+	return OpenVerifiedEvaluation(vetest.Sign(veKey, ve), vetest.KeyMap(veKey.Public().(ed25519.PublicKey)), t0)
+}
+
 func completeInputs() PipelineInputs {
 	scan := completeScan()
 	return PipelineInputs{
 		Scan: scan, ContractPresent: true, RunnerID: "runner-1", Now: t0, ScanResultDigest: "sha256:" + strings.Repeat("2", 64),
-		Eval: &skil.EvalResult{ArtifactDigest: pkgHex, Runtime: "isolated", Status: skil.StatusPass,
-			Coverage: skil.EvalCoverage{Behavioral: skil.CoverageCompleted}},
-		EvalDigest: "sha256:" + strings.Repeat("3", 64),
+		Evaluation: openVE(nil), TreeDigest: treeHex,
 		PackageSig: okProof("author-1"), Provenance: okProof("author-1", "builder-1"),
 		Verification: VerificationSummaryV1{DeclaredVsObservedMatch: true, Mismatches: []string{}},
 	}
@@ -122,11 +143,25 @@ func TestEachCheckOutcomeFromInputs(t *testing.T) {
 		{"closure incomplete", func(in *PipelineInputs) { in.Scan.Closure.Complete = false }, CheckClosure, OutcomeFailed},
 		{"closure unverified", func(in *PipelineInputs) { in.Scan.Closure.Verified = false }, CheckClosure, OutcomeFailed},
 		{"closure unknown", func(in *PipelineInputs) { in.Scan.Closure.State = skil.AssuranceUnknown }, CheckClosure, OutcomeFailed},
-		{"eval missing", func(in *PipelineInputs) { in.Eval = nil }, CheckEvaluation, OutcomeSkipped},
-		{"eval mock", func(in *PipelineInputs) { in.Eval.Runtime = "mock" }, CheckEvaluation, OutcomeFailed},
-		{"eval failed", func(in *PipelineInputs) { in.Eval.Status = skil.StatusFail }, CheckEvaluation, OutcomeFailed},
-		{"eval other digest", func(in *PipelineInputs) { in.Eval.ArtifactDigest = "ff" }, CheckEvaluation, OutcomeFailed},
-		{"eval behavioral not completed", func(in *PipelineInputs) { in.Eval.Coverage.Behavioral = skil.CoverageNotRun }, CheckEvaluation, OutcomeFailed},
+		{"eval missing", func(in *PipelineInputs) { in.Evaluation = nil }, CheckEvaluation, OutcomeSkipped},
+		{"eval not all required executed", func(in *PipelineInputs) {
+			in.Evaluation = openVE(func(m map[string]any) {
+				m["executed_all_required"], m["passed"] = false, false
+				m["counts"] = map[string]any{"required": 6, "executed": 4, "passed": 4, "failed": 0, "skipped": 2, "errors": 0}
+			})
+		}, CheckEvaluation, OutcomeSkipped},
+		{"eval coverage insufficient", func(in *PipelineInputs) {
+			in.Evaluation = openVE(func(m map[string]any) { m["coverage_sufficient"], m["passed"] = false, false })
+		}, CheckEvaluation, OutcomeSkipped},
+		{"eval complete and failed", func(in *PipelineInputs) { in.Evaluation = openVE(func(m map[string]any) { m["passed"] = false }) }, CheckEvaluation, OutcomeFailed},
+		{"eval other package", func(in *PipelineInputs) {
+			in.Evaluation = openVE(func(m map[string]any) {
+				m["subject"].(map[string]any)["package_digest"] = "sha256:" + strings.Repeat("f", 64)
+			})
+		}, CheckEvaluation, OutcomeFailed},
+		{"eval other tree", func(in *PipelineInputs) { in.TreeDigest = "sha256:" + strings.Repeat("e", 64) }, CheckEvaluation, OutcomeFailed},
+		{"eval no tree digest in the evidence", func(in *PipelineInputs) { in.TreeDigest = "" }, CheckEvaluation, OutcomeFailed},
+		{"eval interim bridge where native is required", func(in *PipelineInputs) { in.RequireNativeEvaluation = true }, CheckEvaluation, OutcomeFailed},
 		{"package sig missing", func(in *PipelineInputs) { in.PackageSig = AuthorProof{} }, CheckPackageSignature, OutcomeSkipped},
 		{"package sig unverified", func(in *PipelineInputs) { in.PackageSig.Verified = false }, CheckPackageSignature, OutcomeFailed},
 		{"package sig unbound", func(in *PipelineInputs) { in.PackageSig.BoundToDigest = false }, CheckPackageSignature, OutcomeFailed},
@@ -374,5 +409,124 @@ func TestInTotoStatementShape(t *testing.T) {
 	subs := st["subject"].([]any)
 	if len(subs) != 1 || subs[0].(map[string]any)["digest"].(map[string]any)["sha256"] != pkgHex {
 		t.Fatalf("subject: %v", subs)
+	}
+}
+
+// The one way to complete=true: a positive Verified Evaluation (and every other check executed). Each way of weakening it, and the native-mode
+// requirement, is covered by TestEachCheckOutcomeFromInputs.
+func TestPositiveVerifiedEvaluationIsTheOnlyPathToComplete(t *testing.T) {
+	in := completeInputs()
+	ev, err := BuildPipelineEvidence(in)
+	if err != nil || !ev.Complete {
+		t.Fatalf("positive evaluation: complete=%v err=%v", ev != nil && ev.Complete, err)
+	}
+	if ev.Pipeline.EvaluationVerifierKeyID != in.Evaluation.VerifierKeyID || ev.Evaluation == nil || ev.Evaluation.Status != "PASS" {
+		t.Fatalf("evaluation summary: %+v pipeline=%+v", ev.Evaluation, ev.Pipeline)
+	}
+	for _, c := range ev.Checks {
+		if c.ID == CheckEvaluation && (c.Tool != "skeval" || c.ResultDigest != in.Evaluation.V.RecordDigest || !strings.Contains(c.Detail, "authorization_id=ea-test-1")) {
+			t.Fatalf("evaluation check does not carry the audit fields: %+v", c)
+		}
+	}
+	// native mode required and satisfied
+	in.RequireNativeEvaluation = true
+	in.Evaluation = openVE(func(m map[string]any) { m["isolation_bridge"] = NativeEvaluationBridge })
+	if ev, err := BuildPipelineEvidence(in); err != nil || !ev.Complete {
+		t.Fatalf("native bridge: %v %v", err, ev)
+	}
+	// without the evaluation there is no complete=true, whatever else holds
+	in = completeInputs()
+	in.Evaluation = nil
+	if ev, _ := BuildPipelineEvidence(in); ev.Complete {
+		t.Fatal("complete=true without an evaluation")
+	}
+}
+
+func TestOpenVerifiedEvaluationRefusals(t *testing.T) {
+	trust := vetest.KeyMap(veKey.Public().(ed25519.PublicKey))
+	_, other, _ := ed25519.GenerateKey(rand.Reader)
+	good := func() map[string]any { return vetest.Positive("sha256:"+pkgHex, treeHex, t0) }
+	payload := func(m map[string]any) []byte { b, _ := json.Marshal(m); return b }
+	tamper := func() []byte {
+		env := vetest.Sign(veKey, func() map[string]any { m := good(); m["passed"] = false; return m }())
+		var e map[string]any
+		_ = json.Unmarshal(env, &e)
+		b, _ := base64.StdEncoding.DecodeString(e["payload"].(string))
+		e["payload"] = base64.StdEncoding.EncodeToString([]byte(strings.Replace(string(b), `"passed":false`, `"passed":true`, 1)))
+		out, _ := json.Marshal(e)
+		return out
+	}()
+	dup := vetest.SignRaw(veKey, vetest.PayloadType, []byte(strings.Replace(string(payload(good())), `"passed":true`, `"passed":true,"passed":false`, 1)))
+	for name, c := range map[string]struct {
+		env  []byte
+		keys map[string]string
+		want string
+	}{
+		"foreign signer":      {vetest.Sign(other, good()), trust, "not a trusted evaluation-verifier key"},
+		"unsigned":            {[]byte(`{"payloadType":"` + vetest.PayloadType + `","payload":"e30=","signatures":[]}`), trust, "exactly one signature"},
+		"no trusted keys":     {vetest.Sign(veKey, good()), nil, "no trusted evaluation-verifier key"},
+		"record payload type": {vetest.SignRaw(veKey, "application/vnd.skeval.evaluation-record.v1+json", payload(good())), trust, "payloadType"},
+		"authorization type":  {vetest.SignRaw(veKey, "application/vnd.skeval.evaluation-authorization.v1+json", payload(good())), trust, "payloadType"},
+		"evidence type":       {vetest.SignRaw(veKey, "application/vnd.skil.security-evidence.v1+json", payload(good())), trust, "payloadType"},
+		"tampered payload":    {tamper, trust, "does not verify"},
+		"duplicate member":    {dup, trust, "duplicate member"},
+		"unknown member":      {vetest.Sign(veKey, func() map[string]any { m := good(); m["grants_admission"] = true; return m }()), trust, "unknown field"},
+		"verifier_key_id lies": {vetest.Sign(veKey, func() map[string]any {
+			m := good()
+			m["verifier_key_id"] = "sha256:" + strings.Repeat("d", 64)
+			return m
+		}()), trust, "verifier_key_id"},
+		"expired": {vetest.Sign(veKey, func() map[string]any {
+			m := good()
+			m["verified_at"], m["expires_at"] = t0.Add(-3*time.Hour).Format(time.RFC3339), t0.Add(-time.Hour).Format(time.RFC3339)
+			return m
+		}()), trust, "expired"},
+		"wrong schema":          {vetest.Sign(veKey, func() map[string]any { m := good(); m["schema_version"] = "skeval.verified-evaluation/v2"; return m }()), trust, "schema"},
+		"passed but incomplete": {vetest.Sign(veKey, func() map[string]any { m := good(); m["executed_all_required"] = false; return m }()), trust, "passed=true although"},
+		"complete without cases": {vetest.Sign(veKey, func() map[string]any {
+			m := good()
+			m["counts"] = map[string]any{"required": 0, "executed": 0}
+			return m
+		}()), trust, "contradicts the counts"},
+		"malformed digest": {vetest.Sign(veKey, func() map[string]any { m := good(); m["record_digest"] = "sha256:abc"; return m }()), trust, "record_digest"},
+	} {
+		if _, err := OpenVerifiedEvaluation(c.env, c.keys, t0); err == nil || !strings.Contains(err.Error(), c.want) {
+			t.Errorf("%s: err = %v, want containing %q", name, err, c.want)
+		}
+	}
+	// a key registered under the id of ANOTHER key: the signature verifies under its material, but its id is not the fingerprint of that material
+	bpub, bpriv, _ := ed25519.GenerateKey(rand.Reader)
+	claimed := signing.KeyID(veKey.Public().(ed25519.PublicKey))
+	spoof := map[string]string{claimed: base64.StdEncoding.EncodeToString(bpub)}
+	pl := good()
+	pl["verifier_key_id"] = claimed
+	if _, err := OpenVerifiedEvaluation(vetest.SignAs(bpriv, claimed, vetest.PayloadType, payload(pl)), spoof, t0); err == nil || !strings.Contains(err.Error(), "fingerprint") {
+		t.Errorf("a trusted key whose id is not the fingerprint of its material was accepted: %v", err)
+	}
+	// a trusted key whose id is not the fingerprint of its material
+	bad := map[string]string{"sha256:" + strings.Repeat("0", 64): base64.StdEncoding.EncodeToString(veKey.Public().(ed25519.PublicKey))}
+	if _, err := OpenVerifiedEvaluation(vetest.Sign(veKey, good()), bad, t0); err == nil {
+		t.Error("a trusted key under a non-fingerprint id was accepted")
+	}
+}
+
+func TestBindToRefusesOtherPackageAndTree(t *testing.T) {
+	o := openVE(nil)
+	if err := o.BindTo("sha256:"+pkgHex, treeHex); err != nil {
+		t.Fatal(err)
+	}
+	if o.BindTo("sha256:"+strings.Repeat("f", 64), treeHex) == nil || o.BindTo("sha256:"+pkgHex, "sha256:"+strings.Repeat("e", 64)) == nil || o.BindTo("sha256:"+pkgHex, "") == nil {
+		t.Fatal("BindTo accepted another package or tree digest")
+	}
+}
+
+func TestSignerMayNotBeTheEvaluationVerifierKey(t *testing.T) {
+	in := completeInputs()
+	ev, err := BuildPipelineEvidence(in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Seal(ev, NewKeySigner(veKey), FormatDSSE, t0); err == nil || !strings.Contains(err.Error(), "evaluation-verifier key") {
+		t.Fatalf("the verifier key sealed evidence: %v", err)
 	}
 }

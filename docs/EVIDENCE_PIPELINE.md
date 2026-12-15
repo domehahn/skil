@@ -14,7 +14,7 @@ skil provenance create skill.tgz ... --signing-key author.pem --output provenanc
 skil evidence build skill.tgz --runner-id ci-runner-1 --output unsigned.json \
     --osv --osv-offline --osv-cache osv.json --yara-builtin \
     --trusted-keys author-keys.json --package-signature package-signature.json --provenance provenance.json \
-    --eval-result eval-result.json --scan-output scan.json
+    --verified-evaluation verified-evaluation.dsse.json --evaluation-verifier-keys verifier-keys.json --scan-output scan.json
 
 # Trusted Signing Service (or, for dev/CI, a key file)
 skil evidence sign unsigned.json --signing-service https://tss.internal --runner-key runner.pem \
@@ -96,20 +96,41 @@ verifier and the signing service recompute it and reject a statement whose `comp
   `--yara-builtin` (or equivalents) the evidence is therefore honestly incomplete. `capability-analysis` also needs a
   skill contract.
 * `assurance-closure`: closure present, complete and verified, state SAFE or UNSAFE (UNKNOWN is `failed`).
-* `evaluation`: a skil evaluation result bound to this package digest, from a non-`mock` runtime, behavioral coverage
-  completed, status pass. No result supplied is `skipped` (recorded as not run, never as passed).
+* `evaluation`: derived ONLY from skeval's Verified Evaluation (`--verified-evaluation`, see "skeval" below):
+  `executed_all_required && coverage_sufficient && passed` is `executed`; not all required cases executed, or insufficient coverage, is
+  `skipped` (incomplete); complete but `passed=false` is `failed` (complete and negative, never positive). Nothing supplied is `skipped`.
+  A skil `eval-result` is no longer accepted (`--eval-result` is refused): it is the runtime's own report.
 * `package-signature`, `provenance`: verified against `--trusted-keys` and bound to the package digest.
 
 A scan with findings is still `executed`; findings are reported through `scan.status`/`scan.verdict` and the severity
 counts, from which skgate derives `passed` and `risk`.
 
-### skeval
+### skeval: the Verified Evaluation (the only source of the `evaluation` check)
 
-skeval (`pkg/scorer`) scores recorded observations of an agent run against a generated suite; it has no runner and no
-CLI that produces observations, so skil cannot call it to obtain results and the pipeline does not depend on it.
-Evaluation is a required check that consumes skil's own evaluation result (`skil eval`, or any producer of the
-`eval-result-v1` schema) and is recorded as `skipped` when absent. Wiring skeval needs a runner that yields
-`scorer.ObservedResponse` values bound to the package digest; that is not done here.
+skeval runs the skill's evaluation cases in an isolated sandbox, has an independent verifier recompute every assertion and signs the result as a
+**Verified Evaluation**: DSSE, payload type `application/vnd.skeval.verified-evaluation.v1+json`, signed by an `evaluation-verifier` key
+(skeval `docs/EVALUATION_RECORD.md` section 6). skil does not run skeval; it consumes that one signed file:
+
+```
+skil evidence build skill.tgz ... --verified-evaluation verified-evaluation.dsse.json --evaluation-verifier-keys verifier-keys.json \
+    [--require-native-evaluation]
+```
+
+`--evaluation-verifier-keys` is the operator's JSON `{key_id: base64 public key}` of the trusted VERIFIER keys (the id is the fingerprint of the key).
+skil refuses (non-zero exit, no evidence written) when: the payload type is anything but the Verified Evaluation (an Evaluation Record, an
+Evaluation Authorization, ...); there is not exactly one signature, or it does not verify under a configured verifier key (a record signed by the
+runner, an author, an evidence signer or an unknown key, and an unsigned or tampered record are all refused); a member is unknown or duplicated;
+`verifier_key_id` is not the signing key; the record is expired; its flags contradict its counts (`passed` without `executed_all_required`, no
+required case); `subject.package_digest` is not the package being attested or `subject.tree_digest` is not the tree digest of the evidence subject; or
+a configured verifier key is also an author key. The evidence signer may not be the verifier key (`separation of duties`).
+
+The check detail keeps `record_digest`, `spec_digest`, `authorization_id`, `runner_digest`, `isolation_backend` and `isolation_bridge`
+(skeval rule 4); the check `result_digest` is the record digest and `pipeline.evaluation_verifier_key_id` names the verifier key.
+`--require-native-evaluation` fails the check when the evaluation ran through the interim bridge (`skrun-production-envelope`) instead of skrun's
+native evaluation mode (`skrun-evaluation-mode`).
+
+`complete` is still derived from the checks only: a positive Verified Evaluation makes the `evaluation` check `executed`; it never sets `complete`
+by itself and never relaxes another check. skgate re-derives the same check from the same file (`assurance.require_evaluation`).
 
 ## REVIEW verdicts and how a runner obtains `complete=true` (S-19)
 
@@ -126,16 +147,14 @@ approvable, and completeness is NOT relaxed: `assurance.require_complete` still 
 skil evidence build skill.tgz --runner-id ci-runner-1 --output unsigned.json \
     --osv --osv-offline --osv-cache osv.json --yara-builtin \
     --trusted-keys author-keys.json --package-signature package-signature.json --provenance provenance.json \
-    --eval-result eval-result.json
+    --verified-evaluation verified-evaluation.dsse.json --evaluation-verifier-keys verifier-keys.json
 ```
 
-(`--osv` is vulnerability-lookup, `--yara-builtin` malware-signatures, `--eval-result` the evaluation check.)
+(`--osv` is vulnerability-lookup, `--yara-builtin` malware-signatures, `--verified-evaluation` the evaluation check.)
 
-Without `--osv`, `--yara-builtin`, a package signature and provenance verified against the author keys, and an evaluation result bound to
-this package from a NON-mock runtime with completed behavioral coverage and status pass, the evidence says `complete=false`, honestly.
-There is no CLI that runs an evaluation against a real isolated agent runtime yet: `eval-result.json` must come from a runtime adapter
-operated by the platform (the tests use a stub runtime with a non-mock id, which is not an isolated production runtime). A deployment
-that cannot produce one cannot satisfy `require_complete`, and must not lower it.
+Without `--osv`, `--yara-builtin`, a package signature and provenance verified against the author keys, and a positive skeval Verified Evaluation
+bound to this package and its tree digest and signed by a configured evaluation-verifier key, the evidence says `complete=false`, honestly.
+A deployment that cannot run a real evaluation cannot satisfy `require_complete`, and must not lower it.
 
 ## Trust model
 
@@ -189,6 +208,6 @@ the runner (hermetic, attested builds) is out of scope here.
 ## Not covered
 
 * Runner attestation/hermeticity, key rotation and revocation lists, hardware-backed signing, TLS/mTLS.
-* skeval integration (see above); a real isolated-runtime evaluation is an input, not something the pipeline runs.
+* Running an evaluation: skil consumes the signed Verified Evaluation, it does not run skeval or an agent runtime.
 * Trust score (`risk.trust_score` stays 0/`UNVERIFIED`).
 * The skgate/SkillForge test generators are not replaced (see the PR description).
