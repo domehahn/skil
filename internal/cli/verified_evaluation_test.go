@@ -65,7 +65,7 @@ func TestVerifiedEvaluationOutcomesThroughTheCLI(t *testing.T) {
 			t.Errorf("%s: evaluation=%s complete=%v, want %s / %v", name, got, ev.Complete, c.outcome, c.complete)
 		}
 		for _, ch := range ev.Checks {
-			if ch.ID == evidence.CheckEvaluation && (!strings.Contains(ch.Detail, "record_digest=sha256:") || !strings.Contains(ch.Detail, "isolation_bridge=skrun-production-envelope")) {
+			if ch.ID == evidence.CheckEvaluation && (!strings.Contains(ch.Detail, "record_digest=sha256:") || !strings.Contains(ch.Detail, "isolation_bridge=skrun-evaluation-mode")) {
 				t.Errorf("%s: audit fields missing from the check detail: %q", name, ch.Detail)
 			}
 		}
@@ -130,21 +130,27 @@ func TestVerifiedEvaluationRefusals(t *testing.T) {
 	mustRefuse(t, p, "", "", "--eval-result is refused", "--eval-result", er)
 }
 
-func TestNativeEvaluationModeCanBeRequired(t *testing.T) {
-	p := newPipe(t, true)
+func TestOnlyNativeEvaluationModeCountsByDefault(t *testing.T) {
+	p := newPipe(t, true) // the default test evaluation ran in skrun's native evaluation mode
 	out := filepath.Join(p.dir, "u.json")
-	if code, errOut := p.buildWith(out, p.veFile, p.veKeys, "--require-native-evaluation"); code != ExitOK {
-		t.Fatal(errOut)
-	}
-	if ev := readEvidence(t, out); checkOutcome(ev, evidence.CheckEvaluation) != evidence.OutcomeFailed || ev.Complete {
-		t.Fatalf("interim bridge accepted although native mode is required: %+v", ev.Checks)
-	}
-	native := p.signVE(func(m map[string]any) { m["isolation_bridge"] = evidence.NativeEvaluationBridge })
-	if code, errOut := p.buildWith(out, native, p.veKeys, "--require-native-evaluation"); code != ExitOK {
+	if code, errOut := p.buildWith(out, p.veFile, p.veKeys); code != ExitOK {
 		t.Fatal(errOut)
 	}
 	if ev := readEvidence(t, out); checkOutcome(ev, evidence.CheckEvaluation) != evidence.OutcomeExecuted || !ev.Complete {
-		t.Fatalf("native bridge refused: %+v", ev.Checks)
+		t.Fatalf("native evaluation refused: %+v", ev.Checks)
+	}
+	interim := p.signVE(func(m map[string]any) { m["isolation_bridge"] = "skrun-production-envelope" })
+	if code, errOut := p.buildWith(out, interim, p.veKeys); code != ExitOK {
+		t.Fatal(errOut)
+	}
+	if ev := readEvidence(t, out); checkOutcome(ev, evidence.CheckEvaluation) != evidence.OutcomeFailed || ev.Complete {
+		t.Fatalf("an evaluation that did not run in native mode counted: %+v", ev.Checks)
+	}
+	if code, errOut := p.buildWith(out, interim, p.veKeys, "--allow-non-native-evaluation"); code != ExitOK {
+		t.Fatal(errOut)
+	}
+	if ev := readEvidence(t, out); checkOutcome(ev, evidence.CheckEvaluation) != evidence.OutcomeExecuted {
+		t.Fatalf("test-only override ignored: %+v", ev.Checks)
 	}
 }
 

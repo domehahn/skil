@@ -22,7 +22,7 @@ func Positive(pkgDigest, treeDigest string, now time.Time) map[string]any {
 		"subject":        map[string]any{"artifact_digest": treeDigest, "package_digest": pkgDigest, "tree_digest": treeDigest},
 		"record_digest":  d("1"), "spec_digest": d("2"), "suite_digest": d("3"), "authorization_id": "ea-test-1", "authorization_digest": d("4"),
 		"task_id": "task-1", "run_id": "run-1", "runner_key_id": d("5"), "runner_identity": "skeval-runner", "runner_version": "0.1.0", "runner_digest": d("6"),
-		"harness_digest": d("7"), "isolation_backend": "skrun", "isolation_bridge": "skrun-production-envelope", "policy_digest": d("8"),
+		"harness_digest": d("7"), "isolation_backend": "skrun", "isolation_bridge": "skrun-evaluation-mode", "policy_digest": d("8"),
 		"verifier_policy_digest": d("9"), "model_mode": "scripted",
 		"counts":              map[string]any{"required": 6, "executed": 6, "passed": 6, "failed": 0, "skipped": 0, "errors": 0},
 		"coverage_sufficient": true, "executed_all_required": true, "passed": true,

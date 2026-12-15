@@ -61,7 +61,7 @@ func completeInputs() PipelineInputs {
 	scan := completeScan()
 	return PipelineInputs{
 		Scan: scan, ContractPresent: true, RunnerID: "runner-1", Now: t0, ScanResultDigest: "sha256:" + strings.Repeat("2", 64),
-		Evaluation: openVE(nil), TreeDigest: treeHex,
+		Evaluation: openVE(nil), TreeDigest: treeHex, RequireNativeEvaluation: true,
 		PackageSig: okProof("author-1"), Provenance: okProof("author-1", "builder-1"),
 		Verification: VerificationSummaryV1{DeclaredVsObservedMatch: true, Mismatches: []string{}},
 	}
@@ -161,7 +161,9 @@ func TestEachCheckOutcomeFromInputs(t *testing.T) {
 		}, CheckEvaluation, OutcomeFailed},
 		{"eval other tree", func(in *PipelineInputs) { in.TreeDigest = "sha256:" + strings.Repeat("e", 64) }, CheckEvaluation, OutcomeFailed},
 		{"eval no tree digest in the evidence", func(in *PipelineInputs) { in.TreeDigest = "" }, CheckEvaluation, OutcomeFailed},
-		{"eval interim bridge where native is required", func(in *PipelineInputs) { in.RequireNativeEvaluation = true }, CheckEvaluation, OutcomeFailed},
+		{"eval from a bridge that is not skrun's native evaluation mode", func(in *PipelineInputs) {
+			in.Evaluation = openVE(func(m map[string]any) { m["isolation_bridge"] = "skrun-production-envelope" })
+		}, CheckEvaluation, OutcomeFailed},
 		{"package sig missing", func(in *PipelineInputs) { in.PackageSig = AuthorProof{} }, CheckPackageSignature, OutcomeSkipped},
 		{"package sig unverified", func(in *PipelineInputs) { in.PackageSig.Verified = false }, CheckPackageSignature, OutcomeFailed},
 		{"package sig unbound", func(in *PipelineInputs) { in.PackageSig.BoundToDigest = false }, CheckPackageSignature, OutcomeFailed},

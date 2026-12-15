@@ -113,7 +113,7 @@ skeval runs the skill's evaluation cases in an isolated sandbox, has an independ
 
 ```
 skil evidence build skill.tgz ... --verified-evaluation verified-evaluation.dsse.json --evaluation-verifier-keys verifier-keys.json \
-    [--require-native-evaluation]
+    [--allow-non-native-evaluation]
 ```
 
 `--evaluation-verifier-keys` is the operator's JSON `{key_id: base64 public key}` of the trusted VERIFIER keys (the id is the fingerprint of the key).
@@ -126,8 +126,7 @@ a configured verifier key is also an author key. The evidence signer may not be 
 
 The check detail keeps `record_digest`, `spec_digest`, `authorization_id`, `runner_digest`, `isolation_backend` and `isolation_bridge`
 (skeval rule 4); the check `result_digest` is the record digest and `pipeline.evaluation_verifier_key_id` names the verifier key.
-`--require-native-evaluation` fails the check when the evaluation ran through the interim bridge (`skrun-production-envelope`) instead of skrun's
-native evaluation mode (`skrun-evaluation-mode`).
+`--allow-non-native-evaluation` is TEST ONLY: by default the check FAILS unless the evaluation ran in skrun native evaluation mode (`skrun-evaluation-mode`).
 
 `complete` is still derived from the checks only: a positive Verified Evaluation makes the `evaluation` check `executed`; it never sets `complete`
 by itself and never relaxes another check. skgate re-derives the same check from the same file (`assurance.require_evaluation`).

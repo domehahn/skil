@@ -27,7 +27,7 @@ import (
 )
 
 const evidenceUsage = `usage:
-  skil evidence build <package.tgz> --runner-id ID --output unsigned.json [analysis flags] [--trusted-keys authors.json --package-signature f --provenance f] [--verified-evaluation f --evaluation-verifier-keys keys.json [--require-native-evaluation]]
+  skil evidence build <package.tgz> --runner-id ID --output unsigned.json [analysis flags] [--trusted-keys authors.json --package-signature f --provenance f] [--verified-evaluation f --evaluation-verifier-keys keys.json [--allow-non-native-evaluation]]
   skil evidence sign <unsigned.json> (--signing-key key.pem | --signing-service URL --runner-key runner.pem --trusted-keys signer.json) --output evidence.dsse.json [--format dsse|in-toto]
   skil evidence emit <package.tgz> ... (build + sign with --signing-key; development/CI use, see docs/EVIDENCE_PIPELINE.md)
   skil evidence verify <evidence.dsse.json> --trusted-keys signer.json (--package pkg.tgz | --subject-digest sha256:HEX) [--scan-result f] [--require-complete] [--at RFC3339]
@@ -89,24 +89,24 @@ type buildFlags struct {
 	provenance  *string
 	evalResult  *string
 	// verified evaluation (skeval): the only source of the `evaluation` check
-	verifiedEval  *string
-	verifierKeys  *string
-	requireNative *bool
+	verifiedEval   *string
+	verifierKeys   *string
+	allowNonNative *bool
 }
 
 func (a *App) bindBuildFlags(fs *flag.FlagSet) buildFlags {
 	return buildFlags{
-		runnerID:      fs.String("runner-id", "", "identity of the independent runner executing the pipeline (required)"),
-		output:        fs.String("output", "", "unsigned evidence file"),
-		scanOutput:    fs.String("scan-output", "", "write the scan result whose digest is recorded in the evidence"),
-		expiresIn:     fs.Duration("expires-in", evidence.DefaultTTL, "evidence validity (max 90 days)"),
-		trustedKeys:   fs.String("trusted-keys", "", "JSON {key_id: base64 public key} of AUTHOR keys used to verify the package signature and provenance"),
-		packageSig:    fs.String("package-signature", "", "detached package signature (skil package sign)"),
-		provenance:    fs.String("provenance", "", "signed DSSE provenance (skil provenance create)"),
-		evalResult:    fs.String("eval-result", "", "REFUSED: a skil eval-result is not evaluation evidence; use --verified-evaluation"),
-		verifiedEval:  fs.String("verified-evaluation", "", "skeval Verified Evaluation (DSSE application/vnd.skeval.verified-evaluation.v1+json) signed by an evaluation-verifier key"),
-		verifierKeys:  fs.String("evaluation-verifier-keys", "", "JSON {key_id: base64 public key} of the trusted evaluation-VERIFIER keys (never runner, author or evidence keys)"),
-		requireNative: fs.Bool("require-native-evaluation", false, "the evaluation check fails unless the evaluation ran in skrun's native evaluation mode (not the interim production-envelope bridge)"),
+		runnerID:       fs.String("runner-id", "", "identity of the independent runner executing the pipeline (required)"),
+		output:         fs.String("output", "", "unsigned evidence file"),
+		scanOutput:     fs.String("scan-output", "", "write the scan result whose digest is recorded in the evidence"),
+		expiresIn:      fs.Duration("expires-in", evidence.DefaultTTL, "evidence validity (max 90 days)"),
+		trustedKeys:    fs.String("trusted-keys", "", "JSON {key_id: base64 public key} of AUTHOR keys used to verify the package signature and provenance"),
+		packageSig:     fs.String("package-signature", "", "detached package signature (skil package sign)"),
+		provenance:     fs.String("provenance", "", "signed DSSE provenance (skil provenance create)"),
+		evalResult:     fs.String("eval-result", "", "REFUSED: a skil eval-result is not evaluation evidence; use --verified-evaluation"),
+		verifiedEval:   fs.String("verified-evaluation", "", "skeval Verified Evaluation (DSSE application/vnd.skeval.verified-evaluation.v1+json) signed by an evaluation-verifier key"),
+		verifierKeys:   fs.String("evaluation-verifier-keys", "", "JSON {key_id: base64 public key} of the trusted evaluation-VERIFIER keys (never runner, author or evidence keys)"),
+		allowNonNative: fs.Bool("allow-non-native-evaluation", false, "TEST ONLY: accept a verified evaluation that did not run in skrun native evaluation mode (by default the evaluation check fails for it)"),
 	}
 }
 
@@ -194,9 +194,9 @@ func (a *App) buildEvidence(ctx context.Context, source string, bf buildFlags) (
 		if err := opened.BindTo("sha256:"+art.PackageDigest, treeDigest); err != nil {
 			return nil, fmt.Errorf("--verified-evaluation refused: %w", err)
 		}
-		in.Evaluation, in.RequireNativeEvaluation = opened, *bf.requireNative
-	} else if *bf.verifierKeys != "" || *bf.requireNative {
-		return nil, errors.New("--evaluation-verifier-keys and --require-native-evaluation only make sense with --verified-evaluation")
+		in.Evaluation, in.RequireNativeEvaluation = opened, !*bf.allowNonNative
+	} else if *bf.verifierKeys != "" || *bf.allowNonNative {
+		return nil, errors.New("--evaluation-verifier-keys and --allow-non-native-evaluation only make sense with --verified-evaluation")
 	}
 	if *bf.packageSig != "" {
 		var st skil.PackageStatement
