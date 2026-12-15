@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -32,6 +33,8 @@ const evidenceUsage = `usage:
   skil evidence emit <package.tgz> ... (build + sign with --signing-key; development/CI use, see docs/EVIDENCE_PIPELINE.md)
   skil evidence verify <evidence.dsse.json> --trusted-keys signer.json (--package pkg.tgz | --subject-digest sha256:HEX) [--scan-result f] [--require-complete] [--at RFC3339]
   skil evidence tss serve --signing-key key.pem --runner-keys runners.json [--listen 127.0.0.1:8443]   (reference Trusted Signing Service, NOT hardened)
+  skil evidence tss serve --hardened --registry r.json --revocations rev.json --replay-dir d --audit-log a.jsonl --tls-cert c --tls-key k --client-ca ca --evaluation-verifier-keys v.json --author-keys a.json (--signing-key k.pem | --custody-addr https://bao --custody-key evidence --custody-token-file t)
+  skil evidence sign unsigned.json --hardened --signing-service https://tss --runner-key runner.pem --trusted-keys signer.json --scan-result scan.json --verified-evaluation ve.json --package-signature sig.json --provenance prov.json --runner-version V --workload-id W --run-id R --tls-cert c --tls-key k --server-ca ca --output evidence.dsse.json
   skil evidence sign <skill> --sarif report.sarif --signing-key key.pem   (legacy SARIF bundle signing)`
 
 func (a *App) evidenceRouter(args []string) (int, bool) {
@@ -286,6 +289,19 @@ func (a *App) evidenceSign(args []string) int {
 	format := fs.String("format", evidence.FormatDSSE, "dsse or in-toto")
 	output := fs.String("output", "", "signed evidence envelope")
 	authors := fs.String("author-key-id", "", "comma-separated additional author key ids the signer must differ from")
+	hardened := fs.Bool("hardened", false, "use the hardened Trusted Signing Service (mutual TLS, proof bound to the inputs): requires the flags below")
+	var hf hardenedFlags
+	fs.StringVar(&hf.scan, "scan-result", "", "hardened: the scan result file (build --scan-output) the evidence was derived from")
+	fs.StringVar(&hf.ve, "verified-evaluation", "", "hardened: the skeval Verified Evaluation the evaluation check was derived from")
+	fs.StringVar(&hf.sig, "package-signature", "", "hardened: the package signature the check was derived from")
+	fs.StringVar(&hf.prov, "provenance", "", "hardened: the provenance the check was derived from")
+	fs.StringVar(&hf.version, "runner-version", "", "hardened: the version of this runner (must be registered for its key)")
+	fs.StringVar(&hf.workload, "workload-id", "", "hardened: this runner's workload identity (the first DNS SAN of its client certificate)")
+	fs.StringVar(&hf.runID, "run-id", "", "hardened: the pipeline run id")
+	fs.StringVar(&hf.cert, "tls-cert", "", "hardened: client certificate (PEM)")
+	fs.StringVar(&hf.key, "tls-key", "", "hardened: client key (PEM)")
+	fs.StringVar(&hf.serverCA, "server-ca", "", "hardened: CA of the signing service certificate")
+	fs.BoolVar(&hf.contract, "contract-present", false, "hardened: the skill has a skil.yaml contract (a claim the service cannot verify; recorded in its audit log)")
 	if code := parse(fs, args, 1); code != ExitOK {
 		return code
 	}
@@ -313,6 +329,9 @@ func (a *App) evidenceSign(args []string) int {
 			return a.inputError(err)
 		}
 		return a.writeEvidenceJSON(*output, env)
+	}
+	if *hardened {
+		return a.signHardened(fs, &ev, *service, *runnerKey, *trustedKeys, *format, *output, hf)
 	}
 	if *runnerKey == "" || *trustedKeys == "" || ev.Pipeline == nil {
 		return a.inputError(errors.New("--signing-service requires --runner-key and --trusted-keys (the service public key; its response is verified before it is written)"))
@@ -358,6 +377,7 @@ func (a *App) evidenceVerify(args []string) int {
 	requireComplete := fs.Bool("require-complete", false, "exit 1 unless complete=true")
 	requireTree := fs.Bool("require-tree-digest", false, "exit 1 unless the evidence carries subject.tree_digest (and, with --package, it matches the unpacked package)")
 	at := fs.String("at", "", "verify as of this RFC 3339 time (default now)")
+	revocations := fs.String("revocations", "", "revocation list JSON: evidence is INVALID when its signer key, subject digest, evidence digest or skill name@version is listed (a missing or malformed list is an error)")
 	if code := parse(fs, args, 1); code != ExitOK {
 		return code
 	}
@@ -391,6 +411,26 @@ func (a *App) evidenceVerify(args []string) int {
 	if err != nil {
 		fmt.Fprintln(a.Err, "evidence INVALID:", err)
 		return ExitGateFail
+	}
+	if *revocations != "" {
+		rev, rerr := tss.LoadRevocations(*revocations)
+		if rerr != nil {
+			return a.inputError(rerr)
+		}
+		switch {
+		case ev.Pipeline != nil && slices.Contains(rev.Keys, ev.Pipeline.SignerKeyID):
+			fmt.Fprintln(a.Err, "evidence INVALID: the key that signed it is revoked")
+			return ExitGateFail
+		case slices.Contains(rev.Subjects, ev.Subject.Digest):
+			fmt.Fprintln(a.Err, "evidence INVALID: the package digest is revoked")
+			return ExitGateFail
+		case slices.Contains(rev.Evidence, ev.EvidenceDigest):
+			fmt.Fprintln(a.Err, "evidence INVALID: this evidence is revoked")
+			return ExitGateFail
+		case ev.Subject.Name != "" && slices.Contains(rev.Skills, ev.Subject.Name+"@"+ev.Subject.Version):
+			fmt.Fprintln(a.Err, "evidence INVALID: this skill version is revoked")
+			return ExitGateFail
+		}
 	}
 	if ev.Subject.TreeDigest != "" && *pkg != "" {
 		got, err := artifact.TreeDigest(*pkg)
@@ -436,6 +476,11 @@ func (a *App) evidenceTSS(args []string) int {
 		fmt.Fprintln(a.Err, evidenceUsage)
 		return ExitInput
 	}
+	for _, x := range args[1:] {
+		if x == "--hardened" || x == "-hardened" {
+			return a.tssServeHardened(args[1:])
+		}
+	}
 	fs := newFlags("evidence tss serve", a.Err)
 	key := fs.String("signing-key", "", "evidence-signing key (held by the service operator, never by authors or runners)")
 	runners := fs.String("runner-keys", "", "JSON {runner_id: base64 public key}")
@@ -465,7 +510,7 @@ func (a *App) evidenceTSS(args []string) int {
 		_ = ln.Close()
 		return a.inputError(errors.New("the reference signing service listens on loopback only; put a TLS-terminating proxy in front for anything else"))
 	}
-	fmt.Fprintf(a.Err, "reference Trusted Signing Service (NOT hardened) listening on %s, signer %s\n", ln.Addr(), signer.KeyID())
+	fmt.Fprintf(a.Err, "reference Trusted Signing Service (NOT hardened: use `tss serve --hardened` in production) listening on %s, signer %s\n", ln.Addr(), signer.KeyID())
 	srv := &http.Server{Handler: svc.Handler(), ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second}
 	if err := srv.Serve(ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		return a.internalError(err)

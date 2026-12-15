@@ -185,6 +185,26 @@ What consumers verify:
 `https://skil.dev/security-evidence/v1`, subject `{name, digest.sha256}`) under `application/vnd.in-toto+json`, for
 generic in-toto tooling. skgate and SkillForge do not accept that payloadType today.
 
+## Hardened Trusted Signing Service
+
+`skil evidence tss serve --hardened ...` (and `evidence sign --hardened ...` on the runner) is the production mode; the plain `tss serve` stays a
+loopback reference. Nothing is optional: a missing piece refuses to start.
+
+* **mTLS**: TLS 1.3, client certificates verified against `--client-ca`. The certificate's CN is the runner id and its first DNS SAN the workload id; both must equal the proof's.
+* **Purpose-bound registry** (`--registry`): per runner key `{runner_id, key_id (fingerprint), public_key, purposes:["sign-evidence"], not_before, not_after, revoked, versions[], workloads[]}`.
+  An unknown, revoked, expired or not-yet-valid key, a missing purpose, an unregistered runner version or workload is refused. **Rotation**: several keys per runner with disjoint windows.
+* **Revocation** (`--revocations`, re-read per request, missing/malformed = refuse): runner keys, package digests, evidence digests and `name@version`.
+* **Persistent replay protection** (`--replay-dir`): one exclusively created file per proof; survives restarts, safe across processes; a failing store refuses.
+* **Audit log** (`--audit-log`): append-only, fsynced, hash-chained JSON lines (`sign-intent`, `signed`, `refused`, with the `unverified` inputs); an unwritable log refuses the signature; `tss.VerifyAuditLog` checks the chain.
+* **Key custody** (`--custody-addr/--custody-key/--custody-token-file`): an OpenBao/Vault-transit-style service signs the PAE; the key is never in this process; the signature is verified against the key the service reported; https only (loopback http for tests). `--signing-key` (a file) is for development.
+* **The signer signs nothing it cannot verify**: the v2 proof binds the evidence digest, the registered key, runner version, workload, run id and the digest of every input
+  (scan result, Verified Evaluation, package signature, provenance). The service **re-derives the complete evidence from those inputs with the same code that built it and requires it to be
+  byte-identical** to what it is asked to sign: a forged `complete`, a rewritten check outcome, an extra finding or capability, an evaluation claimed `executed` without a Verified Evaluation
+  signed by a configured evaluation-verifier key (native mode, bound to the subject and tree digest), a package signature or provenance that does not verify under the service's author keys
+  are all refused. The v1 (unauthenticated) endpoint is refused in this mode.
+* **What it still takes on the runner's word** (named in every audit record): that the scan result itself is honest (bound to the registered key, version and workload), `contract_present`
+  and the declared-vs-observed `verification` summary.
+
 ## Trusted Signing Service interface
 
 Reference implementation: `internal/evidence/tss`, `skil evidence tss serve`. **Not hardened**: no TLS, no

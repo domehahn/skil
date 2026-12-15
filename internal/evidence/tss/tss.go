@@ -76,6 +76,8 @@ type Service struct {
 	Runners map[string]ed25519.PublicKey
 	Now     func() time.Time
 	Skew    time.Duration
+	// Hard switches the service to hardened mode (hardened.go): /v2/sign only, the legacy /v1/sign is refused.
+	Hard *Hardened
 
 	mu   sync.Mutex
 	seen map[string]time.Time
@@ -146,7 +148,36 @@ func (s *Service) Sign(req SignRequest) (*evidence.SignedEvidenceV1, error) {
 // Handler exposes POST /v1/sign.
 func (s *Service) Handler() http.Handler {
 	mux := http.NewServeMux()
+	mux.HandleFunc("/v2/sign", func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost {
+			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+			return
+		}
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 3*MaxRequestBytes))
+		if err != nil {
+			http.Error(w, "request too large", http.StatusRequestEntityTooLarge)
+			return
+		}
+		var req SignRequestV2
+		dec := json.NewDecoder(bytes.NewReader(body))
+		dec.DisallowUnknownFields()
+		if err := dec.Decode(&req); err != nil {
+			http.Error(w, "invalid request", http.StatusBadRequest)
+			return
+		}
+		env, err := s.SignHardened(req, PeerFromState(r.TLS))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusForbidden)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(env)
+	})
 	mux.HandleFunc("/v1/sign", func(w http.ResponseWriter, r *http.Request) {
+		if s.Hard != nil {
+			http.Error(w, "the unauthenticated v1 proof is refused in hardened mode: use /v2/sign", http.StatusForbidden)
+			return
+		}
 		if r.Method != http.MethodPost {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
@@ -176,6 +207,31 @@ func (s *Service) Handler() http.Handler {
 
 // Request is the client side: it submits evidence with a run proof and returns the envelope.
 func Request(client *http.Client, url string, req SignRequest) (*evidence.SignedEvidenceV1, error) {
+	body, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Post(url, "application/json", bytes.NewReader(body))
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, MaxRequestBytes))
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("signing service refused: %s: %s", resp.Status, bytes.TrimSpace(data))
+	}
+	var env evidence.SignedEvidenceV1
+	if err := json.Unmarshal(data, &env); err != nil {
+		return nil, err
+	}
+	return &env, nil
+}
+
+// RequestV2 is the client side of the hardened endpoint (client is expected to carry the mTLS client certificate).
+func RequestV2(client *http.Client, url string, req SignRequestV2) (*evidence.SignedEvidenceV1, error) {
 	body, err := json.Marshal(req)
 	if err != nil {
 		return nil, err
