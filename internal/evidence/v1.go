@@ -26,6 +26,10 @@ type SubjectV1 struct {
 	ArtifactType string `json:"artifact_type" yaml:"artifact_type"`
 	Name         string `json:"name,omitempty" yaml:"name,omitempty"`
 	Version      string `json:"version,omitempty" yaml:"version,omitempty"`
+	// TreeDigest is the signed mapping from the package archive (Digest) to the UNPACKED tree skrun executes: the digest of the unpacked
+	// package in skrun directory-digest framing (artifact.TreeDigest). Optional; covered by evidence_digest and the DSSE signature when
+	// present, so only an evidence-provider key can attest it. See docs/EVIDENCE_PIPELINE.md, "Tree digest".
+	TreeDigest string `json:"tree_digest,omitempty" yaml:"tree_digest,omitempty"`
 }
 
 type ScanSummaryV1 struct {

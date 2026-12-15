@@ -32,7 +32,8 @@ key is reached through the Trusted Signing Service interface (below), not throug
 Public keys are given as JSON `{key_id: base64 raw Ed25519 key}`; the id must be the canonical fingerprint
 `sha256:<hex of public key>` for evidence signers (aliases are ignored).
 
-The subject is always the SHA-256 of the package (`.tgz`/`.zip`); directories and remote sources are refused.
+The subject is always the SHA-256 of the package (`.tgz`/`.zip`); directories and remote sources are refused. The same statement also
+carries `subject.tree_digest`, the digest of the UNPACKED package that skrun executes (see "Tree digest" below).
 The legacy `skil evidence sign <skill> --sarif ...` (SARIF bundle signing) is unchanged.
 
 ## What the evidence contains
@@ -49,6 +50,33 @@ unchanged). The pipeline adds members that are covered by the DSSE signature but
 | `evaluation` | runtime, status, digests of the supplied evaluation result |
 | `pipeline` | `profile` (`skil.evidence-pipeline/v1`), `runner_id`, scanner version and scanner set, required-checks policy version and digest, `scan_result_digest` (sha256 of the scan result file written by `--scan-output`), package-signature signer key ids, provenance reference (payload digest, builder, signer key ids), `signer_key_id` |
 | `issued_at`, `expires_at` | default 24h, at most 90 days |
+
+### Tree digest: the signed archive-to-tree mapping (S-18)
+
+The subject digest is the sha256 of the archive. skrun never sees the archive at run time: it binds the digest of the unpacked
+DIRECTORY it executes (`DigestDirectory`). Those are different values, so evidence about `skill.tgz` could never authorize a run of
+the unpacked skill. `evidence build/emit` therefore records, inside the signed payload,
+
+```
+"subject": { "digest": "sha256:<archive>", "tree_digest": "sha256:<unpacked tree>", ... }
+```
+
+* `tree_digest` is optional in the schema (`schemas/security-evidence-v1.schema.json`), covered by `evidence_digest` (it is part of
+  `subject`) and by the DSSE signature. Only a holder of an evidence-signing key can attest it; the separation-of-duties rules apply
+  unchanged, and `evidence verify` rejects it when the signer is not a trusted evidence signer. Evidence without it stays valid (older
+  consumers ignore the field); consumers that need to run the package require it (skgate `assurance.require_tree_digest`,
+  `skil evidence verify --require-tree-digest`).
+* Algorithm (implemented in `internal/artifact/treedigest.go`, identically to skrun `internal/artifact.DigestDirectory`; the two repos
+  share no code): over the regular files of the unpacked tree, sorted bytewise by relative slash path, hash
+  `"path\0" + path + "\0" + bytes + "\0end\0"` per file with sha256, result `sha256:<hex>`. Directories, modes and timestamps are not
+  part of it. The unpacked tree is the archive content with the single packaging directory removed under the same rule `skil` uses
+  when it loads an archive (all paths share one top-level directory and `<dir>/SKILL.md` exists). Symlinks, hardlinks, devices,
+  absolute or escaping paths and case-colliding names make the package refuse to unpack; they are never skipped.
+* Golden vector: `internal/artifact/treedigest_test.go` and skrun `internal/artifact/treedigest_golden_test.go` pin the same file set
+  and the digest `sha256:0dc5d8a2...f45c8`, produced by skrun's implementation. If either side changes its framing, one vector fails.
+* `skil evidence verify --package skill.tgz` recomputes the tree digest from the archive and refuses evidence whose signed
+  `tree_digest` is the tree of another package. An unpacked file that was edited has another tree digest and is refused by skrun at
+  the directory binding (and by `skrun exec --package`, which unpacks the archive and compares).
 
 ### Required checks and `complete`
 
@@ -82,6 +110,32 @@ CLI that produces observations, so skil cannot call it to obtain results and the
 Evaluation is a required check that consumes skil's own evaluation result (`skil eval`, or any producer of the
 `eval-result-v1` schema) and is recorded as `skipped` when absent. Wiring skeval needs a runner that yields
 `scorer.ObservedResponse` values bound to the package digest; that is not done here.
+
+## REVIEW verdicts and how a runner obtains `complete=true` (S-19)
+
+skil reports `scan.verdict` `CLEAR`, `REVIEW` (findings that need a human look: for example a single low finding) or `BLOCK`.
+skgate derives `passed` only from `CLEAR`, so by default a `REVIEW` package is `DENY`. A policy with
+`assurance.review_requires_approval` turns exactly that case (`PASS`/`WARN` with verdict `REVIEW`, closure not `UNSAFE`) into an approval
+case: `REVIEW_REQUIRED` until a signed approval of the capability `accept-review-verdict` exists (approver key, bound to the artifact
+digest, environment and policy digest, unexpired, approver is not the requester). `BLOCK`, `FAIL` and an `UNSAFE` closure are never
+approvable, and completeness is NOT relaxed: `assurance.require_complete` still applies to the same evidence.
+
+`complete=true` is derived only from the checks (see above). A runner obtains it by executing every required check and recording it:
+
+```
+skil evidence build skill.tgz --runner-id ci-runner-1 --output unsigned.json \
+    --osv --osv-offline --osv-cache osv.json --yara-builtin \
+    --trusted-keys author-keys.json --package-signature package-signature.json --provenance provenance.json \
+    --eval-result eval-result.json
+```
+
+(`--osv` is vulnerability-lookup, `--yara-builtin` malware-signatures, `--eval-result` the evaluation check.)
+
+Without `--osv`, `--yara-builtin`, a package signature and provenance verified against the author keys, and an evaluation result bound to
+this package from a NON-mock runtime with completed behavioral coverage and status pass, the evidence says `complete=false`, honestly.
+There is no CLI that runs an evaluation against a real isolated agent runtime yet: `eval-result.json` must come from a runtime adapter
+operated by the platform (the tests use a stub runtime with a non-mock id, which is not an isolated production runtime). A deployment
+that cannot produce one cannot satisfy `require_complete`, and must not lower it.
 
 ## Trust model
 
