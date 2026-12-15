@@ -126,6 +126,11 @@ func (a *App) buildEvidence(ctx context.Context, source string, bf buildFlags) (
 	if art.PackageDigest == "" {
 		return nil, errors.New("evidence requires a packaged artifact (.tgz or .zip)")
 	}
+	// The signed archive-to-tree mapping (S-18): skrun binds the digest of the unpacked directory, never the digest of the archive.
+	treeDigest, err := artifact.TreeDigest(source)
+	if err != nil {
+		return nil, fmt.Errorf("tree digest of the unpacked package: %w", err)
+	}
 	scan, contract, err := a.performScanConfigured(ctx, source, "", bf.analysis)
 	if err != nil {
 		return nil, err
@@ -141,7 +146,7 @@ func (a *App) buildEvidence(ctx context.Context, source string, bf buildFlags) (
 	in := evidence.PipelineInputs{
 		Scan: scan, ContractPresent: contract != nil, RunnerID: *bf.runnerID,
 		ScanResultDigest: "sha256:" + hex.EncodeToString(scanSum[:]),
-		ArtifactName:     art.Name, Now: time.Now(), TTL: *bf.expiresIn,
+		ArtifactName:     art.Name, Now: time.Now(), TTL: *bf.expiresIn, TreeDigest: treeDigest,
 		Verification: evidence.VerificationSummaryV1{Mismatches: []string{"no skill contract: declared-vs-observed not verified"}},
 	}
 	if contract != nil {
@@ -322,6 +327,7 @@ func (a *App) evidenceVerify(args []string) int {
 	subject := fs.String("subject-digest", "", "expected subject digest sha256:HEX")
 	scanResult := fs.String("scan-result", "", "scan result file; its digest must equal pipeline.scan_result_digest")
 	requireComplete := fs.Bool("require-complete", false, "exit 1 unless complete=true")
+	requireTree := fs.Bool("require-tree-digest", false, "exit 1 unless the evidence carries subject.tree_digest (and, with --package, it matches the unpacked package)")
 	at := fs.String("at", "", "verify as of this RFC 3339 time (default now)")
 	if code := parse(fs, args, 1); code != ExitOK {
 		return code
@@ -357,6 +363,21 @@ func (a *App) evidenceVerify(args []string) int {
 		fmt.Fprintln(a.Err, "evidence INVALID:", err)
 		return ExitGateFail
 	}
+	if ev.Subject.TreeDigest != "" && *pkg != "" {
+		got, err := artifact.TreeDigest(*pkg)
+		if err != nil {
+			fmt.Fprintln(a.Err, "evidence INVALID: cannot compute the tree digest of --package:", err)
+			return ExitGateFail
+		}
+		if got != ev.Subject.TreeDigest {
+			fmt.Fprintf(a.Err, "evidence INVALID: subject.tree_digest %s is not the tree digest of the package (%s)\n", ev.Subject.TreeDigest, got)
+			return ExitGateFail
+		}
+	}
+	if *requireTree && ev.Subject.TreeDigest == "" {
+		fmt.Fprintln(a.Err, "evidence is valid but carries no subject.tree_digest")
+		return ExitGateFail
+	}
 	if *scanResult != "" {
 		raw, err := os.ReadFile(*scanResult)
 		if err != nil {
@@ -369,7 +390,7 @@ func (a *App) evidenceVerify(args []string) int {
 		}
 	}
 	if code := boolCode(writeJSON(a.Out, map[string]any{
-		"valid": true, "complete": ev.Complete, "subject": ev.Subject.Digest, "signer_key_id": ev.Pipeline.SignerKeyID,
+		"valid": true, "complete": ev.Complete, "subject": ev.Subject.Digest, "tree_digest": ev.Subject.TreeDigest, "signer_key_id": ev.Pipeline.SignerKeyID,
 		"expires_at": ev.ExpiresAt, "scan_status": ev.Scan.Status, "scan_verdict": ev.Scan.Verdict, "checks": ev.Checks,
 	}), a); code != ExitOK {
 		return code

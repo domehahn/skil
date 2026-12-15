@@ -47,6 +47,11 @@
         },
         "version": {
           "type": "string"
+        },
+        "tree_digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "Optional signed mapping: digest of the unpacked package in skrun directory-digest framing (docs/EVIDENCE_PIPELINE.md, Tree digest). Covered by evidence_digest and the DSSE signature."
         }
       }
     },

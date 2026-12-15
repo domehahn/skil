@@ -128,10 +128,12 @@ type PipelineInputs struct {
 	Provenance       AuthorProof
 	RunnerID         string
 	ScanResultDigest string
-	ArtifactName     string
-	ArtifactVersion  string
-	Now              time.Time
-	TTL              time.Duration
+	// TreeDigest, when set, is recorded as subject.tree_digest (the signed archive-to-tree mapping, S-18).
+	TreeDigest      string
+	ArtifactName    string
+	ArtifactVersion string
+	Now             time.Time
+	TTL             time.Duration
 }
 
 func cov(scan skil.ScanResult, domain string) skil.CoverageState {
@@ -325,6 +327,12 @@ func BuildPipelineEvidence(in PipelineInputs) (*SecurityEvidenceV1, error) {
 
 	base := NewSecurityEvidenceV1(in.Scan.Artifact.SubjectDigest(), "skill-package", in.ArtifactName, in.ArtifactVersion, in.Scan, nil)
 	ev := base
+	if in.TreeDigest != "" {
+		if !digestRE.MatchString(in.TreeDigest) {
+			return nil, fmt.Errorf("malformed tree digest %q", in.TreeDigest)
+		}
+		ev.Subject.TreeDigest = in.TreeDigest
+	}
 	ev.Complete = DeriveComplete(checks)
 	ev.IssuedAt = now
 	ev.ExpiresAt = now.Add(ttl)
@@ -416,6 +424,9 @@ func ValidatePipelineEvidence(e *SecurityEvidenceV1, now time.Time, sealed bool)
 	}
 	if !digestRE.MatchString(e.Subject.Digest) {
 		return fmt.Errorf("malformed subject digest %q", e.Subject.Digest)
+	}
+	if e.Subject.TreeDigest != "" && !digestRE.MatchString(e.Subject.TreeDigest) {
+		return fmt.Errorf("malformed subject tree digest %q", e.Subject.TreeDigest)
 	}
 	if e.ComputeEvidenceDigest() != e.EvidenceDigest {
 		return errors.New("evidence_digest does not match the evidence content")
