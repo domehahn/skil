@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/domehahn/skil/internal/evidence"
+	"github.com/domehahn/skil/internal/evidence/vetest"
 	"github.com/domehahn/skil/internal/signing"
 	"github.com/domehahn/skil/pkg/skil"
 )
@@ -47,7 +48,7 @@ func newEnv(t *testing.T) *env {
 				Completeness: skil.InspectionSummary{Total: 2, Applicable: 2, Completed: 2, Completeness: 1},
 				Closure:      &skil.AssuranceClosure{Complete: true, Verified: true, State: skil.AssuranceSafe}},
 			ContractPresent: true, RunnerID: "runner-1", Now: t0, PackageSig: proof, Provenance: proof,
-			Eval: &skil.EvalResult{ArtifactDigest: pkgHex, Runtime: "isolated", Status: skil.StatusPass, Coverage: skil.EvalCoverage{Behavioral: skil.CoverageCompleted}},
+			TreeDigest: "sha256:" + strings.Repeat("c", 64), Evaluation: openVE(),
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -174,4 +175,15 @@ func TestHTTPInterface(t *testing.T) {
 	if resp.StatusCode != http.StatusBadRequest {
 		t.Fatalf("unknown member: %d", resp.StatusCode)
 	}
+}
+
+var veKey = func() ed25519.PrivateKey { _, k, _ := ed25519.GenerateKey(rand.Reader); return k }()
+
+func openVE() *evidence.OpenedVerifiedEvaluation {
+	ve := vetest.Positive("sha256:"+pkgHex, "sha256:"+strings.Repeat("c", 64), t0)
+	o, err := evidence.OpenVerifiedEvaluation(vetest.Sign(veKey, ve), vetest.KeyMap(veKey.Public().(ed25519.PublicKey)), t0)
+	if err != nil {
+		panic(err)
+	}
+	return o
 }

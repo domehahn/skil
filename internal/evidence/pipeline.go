@@ -103,6 +103,9 @@ type PipelineV1 struct {
 	Provenance          *ProvenanceRefV1 `json:"provenance,omitempty"`
 	// SignerKeyID is the evidence-signing key. It is filled in when the evidence is sealed.
 	SignerKeyID string `json:"signer_key_id,omitempty"`
+	// EvaluationVerifierKeyID is the skeval evaluation-verifier key whose Verified Evaluation fed the `evaluation` check. The evidence signer must
+	// not be that key (one key, one role).
+	EvaluationVerifierKeyID string `json:"evaluation_verifier_key_id,omitempty"`
 }
 
 // AuthorProof is the outcome of verifying one author-side artifact (package signature or provenance).
@@ -119,15 +122,20 @@ type AuthorProof struct {
 // PipelineInputs is everything the evidence builder consumes. All of it is produced by the
 // independent runner (never by the artifact author).
 type PipelineInputs struct {
-	Scan             skil.ScanResult
-	ContractPresent  bool
-	Verification     VerificationSummaryV1
-	Eval             *skil.EvalResult
-	EvalDigest       string
-	PackageSig       AuthorProof
-	Provenance       AuthorProof
-	RunnerID         string
-	ScanResultDigest string
+	Scan            skil.ScanResult
+	ContractPresent bool
+	Verification    VerificationSummaryV1
+	// Evaluation is skeval's Verified Evaluation, already opened (signature by a trusted evaluation-verifier key, structure, validity) and bound to
+	// the package and tree digest by the caller. It is the ONLY source of the `evaluation` check: skil's own eval-result is not.
+	Evaluation *OpenedVerifiedEvaluation
+	// RequireNativeEvaluation fails the check when the evaluation ran through the interim bridge instead of skrun's native evaluation mode.
+	RequireNativeEvaluation bool
+	// RejectStandInEvaluation fails the check when the evaluation was not driven by the scripted harness (a stand-in, or an unlabelled record).
+	RejectStandInEvaluation bool
+	PackageSig              AuthorProof
+	Provenance              AuthorProof
+	RunnerID                string
+	ScanResultDigest        string
 	// TreeDigest, when set, is recorded as subject.tree_digest (the signed archive-to-tree mapping, S-18).
 	TreeDigest      string
 	ArtifactName    string
@@ -225,22 +233,23 @@ func EvaluateChecks(in PipelineInputs) []CheckV1 {
 	checks = append(checks, cl)
 
 	ev := mk(CheckEvaluation, OutcomeExecuted, "")
-	ev.Tool = "skil-eval"
+	ev.Tool = "skeval"
 	subject := scan.Artifact.SubjectDigest()
-	switch r := in.Eval; {
-	case r == nil:
-		ev.Outcome, ev.Detail = OutcomeSkipped, "no evaluation result supplied (skeval has no callable scorer without runtime observations)"
-	case r.ArtifactDigest != subject:
-		ev.Outcome, ev.Detail = OutcomeFailed, "evaluation result is bound to another artifact digest"
-	case r.Runtime == "" || r.Runtime == "mock":
-		ev.Outcome, ev.Detail = OutcomeFailed, "mock runtime results are not evaluation evidence"
-	case r.Coverage.Behavioral != skil.CoverageCompleted:
-		ev.Outcome, ev.Detail = OutcomeFailed, "behavioral coverage not completed"
-	case r.Status != skil.StatusPass:
-		ev.Outcome, ev.Detail = OutcomeFailed, "evaluation status is "+string(r.Status)
+	switch o := in.Evaluation; {
+	case o == nil:
+		ev.Outcome, ev.Detail = OutcomeSkipped, "no skeval Verified Evaluation supplied (--verified-evaluation): a skil eval-result is not evaluation evidence"
+	case o.BindTo("sha256:"+subject, in.TreeDigest) != nil:
+		// The CLI refuses before it gets here; this is the defence for library callers.
+		ev.Outcome, ev.Detail = OutcomeFailed, "the verified evaluation is bound to another package or tree digest"
+	case in.RequireNativeEvaluation && o.V.IsolationBridge != NativeEvaluationBridge:
+		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("native evaluation mode required, the evaluation used bridge %q; %s", o.V.IsolationBridge, o.V.Detail())
+	case in.RejectStandInEvaluation && o.V.HarnessAdapter != ScriptedHarnessAdapter:
+		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("the evaluation used harness adapter %q, only %q may feed production evidence; %s", o.V.HarnessAdapter, ScriptedHarnessAdapter, o.V.Detail())
+	default:
+		ev.Outcome, ev.Detail = o.V.Outcome(), o.V.Detail()
 	}
-	if r := in.Eval; r != nil {
-		ev.ToolVersion, ev.ResultDigest = r.Runtime, in.EvalDigest
+	if o := in.Evaluation; o != nil {
+		ev.ToolVersion, ev.ResultDigest = o.V.RunnerVersion, o.V.RecordDigest
 	}
 	checks = append(checks, ev)
 
@@ -348,8 +357,15 @@ func BuildPipelineEvidence(in PipelineInputs) (*SecurityEvidenceV1, error) {
 	for _, d := range in.Scan.Dependencies {
 		ev.Dependencies = append(ev.Dependencies, DependencyV1{Ecosystem: d.Ecosystem, Package: d.Package, Version: d.Version})
 	}
-	if in.Eval != nil {
-		ev.Evaluation = &EvaluationV1{Runtime: in.Eval.Runtime, Status: string(in.Eval.Status), EvalSpecDigest: in.Eval.EvalSpecDigest, ResultDigest: in.EvalDigest}
+	if o := in.Evaluation; o != nil {
+		status := "PASS"
+		switch o.V.Outcome() {
+		case OutcomeSkipped:
+			status = "INCOMPLETE"
+		case OutcomeFailed:
+			status = "FAIL"
+		}
+		ev.Evaluation = &EvaluationV1{Runtime: o.V.IsolationBackend, Status: status, EvalSpecDigest: o.V.SpecDigest, ResultDigest: o.V.RecordDigest}
 	}
 	info, suppressed := 0, 0
 	for _, f := range in.Scan.Findings {
@@ -367,6 +383,9 @@ func BuildPipelineEvidence(in PipelineInputs) (*SecurityEvidenceV1, error) {
 	}
 	if in.Provenance.Supplied && in.Provenance.Verified {
 		p.Provenance = &ProvenanceRefV1{Digest: in.Provenance.PayloadDigest, BuilderID: in.Provenance.BuilderID, SignerKeyIDs: uniqueSorted(in.Provenance.KeyIDs)}
+	}
+	if in.Evaluation != nil {
+		p.EvaluationVerifierKeyID = in.Evaluation.VerifierKeyID
 	}
 	ev.Pipeline = p
 	ev.EvidenceDigest = ev.ComputeEvidenceDigest()

@@ -13,18 +13,10 @@ import (
 	"time"
 
 	"github.com/domehahn/skil/internal/artifact"
-	"github.com/domehahn/skil/internal/eval"
 	"github.com/domehahn/skil/internal/evidence"
+	"github.com/domehahn/skil/internal/evidence/vetest"
 	"github.com/domehahn/skil/internal/signing"
-	"github.com/domehahn/skil/pkg/skil"
-	"gopkg.in/yaml.v3"
 )
-
-// ciRuntime is a stand-in agent runtime with a non-mock id. It exercises the real eval engine (eval.Run) so the
-// resulting EvalResult is structurally real, but it is NOT an isolated production runtime: see docs.
-type ciRuntime struct{ eval.MockRuntime }
-
-func (ciRuntime) ID() string { return "ci-stub-runtime" }
 
 type pipe struct {
 	t          *testing.T
@@ -41,7 +33,10 @@ type pipe struct {
 	signerKeys string // trusted evidence signer keys file
 	sigFile    string
 	provFile   string
-	evalFile   string
+	veFile     string // skeval Verified Evaluation (DSSE)
+	veKey      string // evaluation-verifier private key
+	veKeys     string // trusted evaluation-verifier keys file
+	treeDigest string
 	osvCache   string
 }
 
@@ -97,30 +92,41 @@ func newPipe(t *testing.T, withEval bool) *pipe {
 	p.osvCache = filepath.Join(p.dir, "osv.json")
 	_ = os.WriteFile(p.osvCache, []byte("{}"), 0o600)
 
+	tree, err := artifact.TreeDigest(p.pkg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.treeDigest = tree
+	p.veKey = filepath.Join(p.dir, "verifier.pem")
+	vid, vpub := mustKey(t, p.veKey)
+	p.veKeys = filepath.Join(p.dir, "verifier-keys.json")
+	writeKeys(t, p.veKeys, map[string]string{vid: vpub})
 	if withEval {
-		art, err := artifact.Load(p.pkg, artifact.Options{})
-		if err != nil {
-			t.Fatal(err)
-		}
-		raw, err := os.ReadFile(filepath.Join(fixture(t, "example"), "eval.yaml"))
-		if err != nil {
-			t.Fatal(err)
-		}
-		var spec skil.EvalSpec
-		if err := yaml.Unmarshal(raw, &spec); err != nil {
-			t.Fatal(err)
-		}
-		res := eval.Run(context.Background(), ciRuntime{}, spec, art, 1)
-		for i := range res.Runs {
-			if res.Runs[i].Violations == nil {
-				res.Runs[i].Violations = []string{}
-			}
-		}
-		p.evalFile = filepath.Join(p.dir, "eval-result.json")
-		b, _ := json.Marshal(res)
-		_ = os.WriteFile(p.evalFile, b, 0o600)
+		p.veFile = p.signVE(nil)
 	}
 	return p
+}
+
+// signVE writes a Verified Evaluation of this package (bent by mutate) signed by the verifier key and returns its path.
+func (p *pipe) signVE(mutate func(map[string]any)) string {
+	p.t.Helper()
+	priv, err := signing.LoadPrivateKey(p.veKey)
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	ve := vetest.Positive("sha256:"+p.pkgDigest, p.treeDigest, time.Now())
+	if mutate != nil {
+		mutate(ve)
+	}
+	f, err := os.CreateTemp(p.dir, "ve-*.json")
+	if err != nil {
+		p.t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.Write(vetest.Sign(priv, ve)); err != nil {
+		p.t.Fatal(err)
+	}
+	return f.Name()
 }
 
 func mustKey(t *testing.T, path string) (string, string) {
@@ -136,8 +142,8 @@ func (p *pipe) buildArgs(out string, extra ...string) []string {
 	args := []string{"evidence", "build", p.pkg, "--runner-id", "ci-runner-1", "--output", out,
 		"--osv", "--osv-offline", "--osv-cache", p.osvCache, "--yara-builtin",
 		"--trusted-keys", p.authorKeys, "--package-signature", p.sigFile, "--provenance", p.provFile}
-	if p.evalFile != "" {
-		args = append(args, "--eval-result", p.evalFile)
+	if p.veFile != "" {
+		args = append(args, "--verified-evaluation", p.veFile, "--evaluation-verifier-keys", p.veKeys)
 	}
 	return append(args, extra...)
 }
@@ -222,41 +228,10 @@ func TestEvidencePipelineDefaultFlagsAreIncomplete(t *testing.T) {
 	unsigned := filepath.Join(p.dir, "u.json")
 	// no --osv/--yara-builtin: vulnerability and malware checks were not requested
 	mustOK(t, "evidence", "build", p.pkg, "--runner-id", "r", "--output", unsigned, "--trusted-keys", p.authorKeys,
-		"--package-signature", p.sigFile, "--provenance", p.provFile, "--eval-result", p.evalFile)
+		"--package-signature", p.sigFile, "--provenance", p.provFile, "--verified-evaluation", p.veFile, "--evaluation-verifier-keys", p.veKeys)
 	ev := readEvidence(t, unsigned)
 	if ev.Complete || checkOutcome(ev, evidence.CheckVulnerability) != evidence.OutcomeSkipped || checkOutcome(ev, evidence.CheckMalware) != evidence.OutcomeSkipped {
 		t.Fatalf("expected incomplete with skipped vulnerability/malware checks, got complete=%v %+v", ev.Complete, ev.Checks)
-	}
-}
-
-func TestEvidencePipelineMockEvalRejected(t *testing.T) {
-	p := newPipe(t, true)
-	var res skil.EvalResult
-	b, _ := os.ReadFile(p.evalFile)
-	_ = json.Unmarshal(b, &res)
-	res.Runtime = "mock"
-	b, _ = json.Marshal(res)
-	_ = os.WriteFile(p.evalFile, b, 0o600)
-	unsigned := filepath.Join(p.dir, "u.json")
-	mustOK(t, p.buildArgs(unsigned)...)
-	ev := readEvidence(t, unsigned)
-	if checkOutcome(ev, evidence.CheckEvaluation) != evidence.OutcomeFailed || ev.Complete {
-		t.Fatalf("mock evaluation must fail the check: %+v", ev.Checks)
-	}
-}
-
-func TestEvidencePipelineEvalForOtherPackageRejected(t *testing.T) {
-	p := newPipe(t, true)
-	var res skil.EvalResult
-	b, _ := os.ReadFile(p.evalFile)
-	_ = json.Unmarshal(b, &res)
-	res.ArtifactDigest = strings.Repeat("a", 64)
-	b, _ = json.Marshal(res)
-	_ = os.WriteFile(p.evalFile, b, 0o600)
-	unsigned := filepath.Join(p.dir, "u.json")
-	mustOK(t, p.buildArgs(unsigned)...)
-	if ev := readEvidence(t, unsigned); checkOutcome(ev, evidence.CheckEvaluation) != evidence.OutcomeFailed || ev.Complete {
-		t.Fatalf("eval bound to another digest must fail: %+v", ev.Checks)
 	}
 }
 
