@@ -16,13 +16,12 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/domehahn/skil/internal/artifact"
 	"github.com/domehahn/skil/internal/cli"
-	"github.com/domehahn/skil/internal/eval"
+	"github.com/domehahn/skil/internal/evidence/vetest"
 	"github.com/domehahn/skil/internal/signing"
-	"github.com/domehahn/skil/pkg/skil"
-	"gopkg.in/yaml.v3"
 )
 
 // Cross-repository integration test. The independent oracle for the DSSE/PAE/Ed25519 envelope and for every derived
@@ -120,31 +119,35 @@ func TestSkgateConsumesPipelineEvidence(t *testing.T) {
 	osv := filepath.Join(work, "osv.json")
 	_ = os.WriteFile(osv, []byte("{}"), 0o600)
 
-	art, err := artifact.Load(pkg, artifact.Options{})
+	// skeval's Verified Evaluation is the only source of the evaluation check. skil never calls skeval; the signed record is a file produced by
+	// the independent verifier (here: the test, holding a verifier key that is distinct from the author and evidence keys).
+	tree, err := artifact.TreeDigest(pkg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, _ := os.ReadFile(filepath.Join("fixtures", "example", "eval.yaml"))
-	var spec skil.EvalSpec
-	if err := yaml.Unmarshal(raw, &spec); err != nil {
-		t.Fatal(err)
-	}
-	res := eval.Run(context.Background(), ciRuntime{}, spec, art, 1)
-	for i := range res.Runs {
-		if res.Runs[i].Violations == nil {
-			res.Runs[i].Violations = []string{}
+	vKey := filepath.Join(work, "verifier.pem")
+	vID, vPub, _ := signing.GeneratePrivateKey(vKey)
+	vPriv, _ := signing.LoadPrivateKey(vKey)
+	vKeys := filepath.Join(work, "verifier-keys.json")
+	b, _ = json.Marshal(map[string]string{vID: vPub})
+	_ = os.WriteFile(vKeys, b, 0o600)
+	writeVE := func(name string, priv ed25519.PrivateKey, mutate func(map[string]any)) string {
+		ve := vetest.Positive(pkgDigest, tree, time.Now())
+		if mutate != nil {
+			mutate(ve)
 		}
+		f := filepath.Join(work, name)
+		_ = os.WriteFile(f, vetest.Sign(priv, ve), 0o600)
+		return f
 	}
-	evalFile := filepath.Join(work, "eval.json")
-	b, _ = json.Marshal(res)
-	_ = os.WriteFile(evalFile, b, 0o600)
+	veFile := writeVE("ve.json", vPriv, nil)
 
 	emit := func(name, format string, withEval bool) string {
 		out := filepath.Join(work, name)
 		args := []string{"evidence", "emit", pkg, "--runner-id", "ci-runner", "--output", out, "--format", format, "--signing-key", evKey,
 			"--osv", "--osv-offline", "--osv-cache", osv, "--yara-builtin", "--trusted-keys", authorKeys, "--package-signature", sigFile, "--provenance", provFile}
 		if withEval {
-			args = append(args, "--eval-result", evalFile)
+			args = append(args, "--verified-evaluation", veFile, "--evaluation-verifier-keys", vKeys)
 		}
 		runSkil(t, args...)
 		return out
@@ -156,10 +159,17 @@ func TestSkgateConsumesPipelineEvidence(t *testing.T) {
 	if pol, err := os.ReadFile(filepath.Join(skgateDir, "internal", "policy", "policy.go")); err == nil && strings.Contains(string(pol), "evidence-provider") {
 		trustedKey["purpose"] = "evidence-provider" // newer skgate: keys carry a purpose
 	}
+	keys := []map[string]string{trustedKey}
+	requireEval := false
+	if src, err := os.ReadFile(filepath.Join(skgateDir, "internal", "crypto", "attestation", "attestation.go")); err == nil && strings.Contains(string(src), "evaluation-verifier") {
+		vder, _ := x509.MarshalPKIXPublicKey(ed25519Pub(mustB64(vPub)))
+		keys = append(keys, map[string]string{"id": vID, "algorithm": "ed25519", "purpose": "evaluation-verifier", "public_key_pem": string(pem.EncodeToMemory(&pem.Block{Type: "PUBLIC KEY", Bytes: vder}))})
+		requireEval = true // newer skgate: a signed Verified Evaluation is a precondition of ALLOW
+	}
 	policy := map[string]any{
 		"schema_version": "1.0.0", "name": "production", "environments": []string{"production"},
-		"assurance":    map[string]any{"provider": "skil", "minimum_version": "0.1.0", "maximum_age": "168h", "require_complete": true},
-		"signatures":   map[string]any{"required": false, "trusted_identities": []string{}, "trusted_keys": []map[string]string{trustedKey}},
+		"assurance":    map[string]any{"provider": "skil", "minimum_version": "0.1.0", "maximum_age": "168h", "require_complete": true, "require_evaluation": requireEval},
+		"signatures":   map[string]any{"required": false, "trusted_identities": []string{}, "trusted_keys": keys},
 		"capabilities": map[string]any{"deny": []string{"arbitrary_shell"}, "approval_required": []string{"filesystem_write"}},
 		"provenance":   map[string]any{"required": false},
 		"risk":         map[string]any{"maximum": "medium"},
@@ -169,12 +179,22 @@ func TestSkgateConsumesPipelineEvidence(t *testing.T) {
 	b, _ = json.Marshal(policy)
 	_ = os.WriteFile(polFile, b, 0o600)
 
-	evaluate := func(envFile, subject string) skgateDecision {
+	evaluate := func(envFile, subject string, veFiles ...string) skgateDecision {
 		eb, _ := os.ReadFile(envFile)
+		evd := map[string]any{"subject_digest": subject, "security_evidence": json.RawMessage(eb)}
+		if len(veFiles) == 1 {
+			if vb, err := os.ReadFile(veFiles[0]); err == nil {
+				evd["verified_evaluation"] = json.RawMessage(vb)
+			}
+		} else if requireEval {
+			// skgate demands the evaluation: the request carries the one skil consumed
+			vb, _ := os.ReadFile(veFile)
+			evd["verified_evaluation"] = json.RawMessage(vb)
+		}
 		req := map[string]any{
 			"subject":     map[string]string{"name": "safe-reviewer", "version": "1.0.0", "digest": subject},
 			"environment": "production",
-			"evidence":    map[string]any{"subject_digest": subject, "security_evidence": json.RawMessage(eb)},
+			"evidence":    evd,
 		}
 		rb, _ := json.Marshal(req)
 		reqFile := filepath.Join(work, "req.json")
@@ -231,6 +251,38 @@ func TestSkgateConsumesPipelineEvidence(t *testing.T) {
 		t.Fatalf("skgate accepted an in-toto-typed envelope: %+v", d)
 	}
 
+	// 5b. skgate derives the evaluation check itself from the same Verified Evaluation skil consumed.
+	if requireEval {
+		d = evaluate(complete, pkgDigest)
+		if d.Decision != "ALLOW" {
+			t.Fatalf("skgate refused complete evidence with the verified evaluation skil consumed: %+v", d)
+		}
+		// missing evaluation: DENY although the evidence says complete=true
+		noEval := evaluate(complete, pkgDigest, filepath.Join(work, "does-not-exist.json"))
+		if noEval.Decision == "ALLOW" {
+			t.Fatalf("skgate allowed without a verified evaluation: %+v", noEval)
+		}
+		// foreign signer (a valid evaluation signed by the author key is not an evaluation-verifier signature)
+		authorPriv, _ := signing.LoadPrivateKey(authorKey)
+		d = evaluate(complete, pkgDigest, writeVE("ve-foreign.json", authorPriv, nil))
+		if d.Decision == "ALLOW" || !d.has("SKGATE-EVALUATION-SIGNATURE-INVALID") {
+			t.Fatalf("foreign-signed evaluation not refused: %+v", d)
+		}
+		// complete and negative
+		d = evaluate(complete, pkgDigest, writeVE("ve-failed.json", vPriv, func(m map[string]any) { m["passed"] = false }))
+		if d.Decision == "ALLOW" || !d.has("SKGATE-EVALUATION-FAILED") {
+			t.Fatalf("failed evaluation not refused: %+v", d)
+		}
+		// another tree digest
+		d = evaluate(complete, pkgDigest, writeVE("ve-tree.json", vPriv, func(m map[string]any) {
+			sub := m["subject"].(map[string]any)
+			sub["tree_digest"], sub["artifact_digest"] = "sha256:"+strings.Repeat("9", 64), "sha256:"+strings.Repeat("9", 64)
+		}))
+		if d.Decision == "ALLOW" || !d.has("SKGATE-EVALUATION-SUBJECT-MISMATCH") {
+			t.Fatalf("evaluation of another tree not refused: %+v", d)
+		}
+	}
+
 	// 6. skil's own verifier agrees on the same envelope.
 	signerKeys := filepath.Join(work, "signer.json")
 	b, _ = json.Marshal(map[string]string{evID: evPub})
@@ -243,13 +295,9 @@ func sha(b []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+func mustB64(s string) []byte { b, _ := base64.StdEncoding.DecodeString(s); return b }
+
 func ed25519Pub(b []byte) ed25519.PublicKey { return ed25519.PublicKey(b) }
-
-// ciRuntime is a stand-in agent runtime with a non-mock id that drives the real eval engine. It is NOT an isolated
-// production runtime; see docs/EVIDENCE_PIPELINE.md.
-type ciRuntime struct{ eval.MockRuntime }
-
-func (ciRuntime) ID() string { return "ci-stub-runtime" }
 
 func copyDir(src, dst string) error {
 	return filepath.WalkDir(src, func(p string, d fs.DirEntry, err error) error {

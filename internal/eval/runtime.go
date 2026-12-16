@@ -580,7 +580,7 @@ func Run(ctx context.Context, runtime skil.AgentRuntime, test skil.EvalSpec, art
 		if !ok {
 			result.Status = skil.StatusFail
 		}
-		violations := append(append([]string(nil), taskViolations...), policyViolations...)
+		violations := append(append([]string{}, taskViolations...), policyViolations...)
 		for _, call := range trace.ToolCalls {
 			totalCalls++
 			if contains(test.Expect.Forbidden, call.Name) || !call.Allowed {
