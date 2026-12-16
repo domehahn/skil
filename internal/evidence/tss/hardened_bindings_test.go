@@ -1,6 +1,7 @@
 package tss
 
 import (
+	"crypto/ed25519"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -38,6 +39,18 @@ func TestHardenedBindsEveryInputToTheEvidence(t *testing.T) {
 				i.VerifiedEvaluation = vetest.Sign(e.veKey, vetest.Positive("sha256:"+pkgHex, "sha256:"+strings.Repeat("9", 64), e.now))
 			}, nil), peer
 		}, "verified evaluation refused"},
+		{"a stand-in evaluation presented as an executed one", func(e *hEnv) (hReq, *Peer) {
+			return e.build(t, func(p *evidence.PipelineInputs, i *Inputs) {
+				ve := vetest.Positive("sha256:"+pkgHex, hTree, e.now)
+				ve["harness_adapter"] = "stand-in"
+				raw := vetest.Sign(e.veKey, ve)
+				opened, err := evidence.OpenVerifiedEvaluation(raw, vetest.KeyMap(e.veKey.Public().(ed25519.PublicKey)), e.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				i.VerifiedEvaluation, p.Evaluation = raw, opened
+			}, nil), peer
+		}, "cannot be verified"},
 		{"evidence names another runner than the proving one", func(e *hEnv) (hReq, *Peer) {
 			return e.build(t, nil, func(ev *evidence.SecurityEvidenceV1) { ev.Pipeline.RunnerID = "runner-2" }), peer
 		}, "does not match the proving runner"},

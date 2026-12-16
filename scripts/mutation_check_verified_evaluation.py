@@ -41,7 +41,7 @@ M = [
     ('cli: the skil result file is still accepted', 'internal/cli/evidence_pipeline.go', 'if *bf.evalResult != "" {', 'if false {', SEL, False),
     ('cli: verifier key may be an author key', 'internal/cli/evidence_pipeline.go', 'if _, isAuthor := trusted[id]; isAuthor {', 'if false {', SEL, False),
     ('cli: evaluation not bound to the package/tree', 'internal/cli/evidence_pipeline.go', 'if err := opened.BindTo("sha256:"+art.PackageDigest, treeDigest); err != nil {', 'if false {', SEL, False),
-    ('cli: verifier flags without an evaluation accepted', 'internal/cli/evidence_pipeline.go', '} else if *bf.verifierKeys != "" || *bf.allowNonNative {', '} else if false {', SEL, False),
+    ('cli: verifier flags without an evaluation accepted', 'internal/cli/evidence_pipeline.go', '} else if *bf.verifierKeys != "" || *bf.allowNonNative || *bf.allowStandIn {', '} else if false {', SEL, False),
     # cycle 2: hardened Trusted Signing Service
     ('tss: mTLS identity not bound to the proof', 'internal/evidence/tss/hardened.go', 'if peer == nil || peer.RunnerID != req.Proof.RunnerID || peer.Workload == "" || peer.Workload != req.Proof.WorkloadID {', 'if false {', TSS, False),
     ('tss: unknown runner key accepted', 'internal/evidence/tss/hardened.go', 'if !ok {\n\t\treturn nil, errors.New("unknown runner key")', 'if false {\n\t\treturn nil, errors.New("unknown runner key")', TSS, False),
