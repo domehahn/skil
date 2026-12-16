@@ -5,6 +5,7 @@ Breaks each security-relevant check once, requires that the named test selection
 usage: scripts/mutation_check_verified_evaluation.py
 Exit status 0 only if every mutant was killed.
 """
+import os
 import shlex
 import subprocess
 import sys
@@ -83,6 +84,8 @@ def main():
         signal.signal(sg, lambda *a: sys.exit(143))
     killed = survived = skipped = 0
     for name, f, old, new, sel, pg in M:
+        if os.environ.get('MUT_ONLY') and not any(o in name for o in os.environ['MUT_ONLY'].split('|')):
+            continue  # MUT_ONLY=a|b runs only the mutants whose name contains one of the parts
         if pg and NO_PG:
             print(f"SKIP     {name}  (--no-postgres)")
             skipped += 1
