@@ -63,6 +63,10 @@ M = [
     ('tss: scan result digest not bound', 'internal/evidence/tss/hardened.go', 'if sha(in.ScanResult) != ev.Pipeline.ScanResultDigest {', 'if false {', TSS, False),
     ('tss: scan result of another package accepted', 'internal/evidence/tss/hardened.go', 'if "sha256:"+scan.Artifact.PackageDigest != ev.Subject.Digest {', 'if false {', TSS, False),
     ('tss: evaluation not re-bound to the package', 'internal/evidence/tss/hardened.go', 'if err := opened.BindTo(ev.Subject.Digest, ev.Subject.TreeDigest); err != nil {', 'if false {', TSS, False),
+    # cycle 3: stand-in evaluations
+    ('pipeline: a stand-in evaluation counts', 'internal/evidence/pipeline.go', 'case in.RejectStandInEvaluation && o.V.HarnessAdapter != ScriptedHarnessAdapter:', 'case false:', SEL, False),
+    ('tss: the hardened service accepts a stand-in evaluation', 'internal/evidence/tss/hardened.go', 'RequireNativeEvaluation: true, RejectStandInEvaluation: true}', 'RequireNativeEvaluation: true, RejectStandInEvaluation: false}', TSS, False),
+    ('cli: stand-ins accepted without the test-only flag', 'internal/cli/evidence_pipeline.go', 'opened, !*bf.allowNonNative, !*bf.allowStandIn', 'opened, !*bf.allowNonNative, false', SEL, False),
     ('skil result: null violations (the schema bug)', 'internal/eval/runtime.go', 'violations := append(append([]string{}, taskViolations...), policyViolations...)', 'violations := append(append([]string(nil), taskViolations...), policyViolations...)', SEL, False),
 ]
 
@@ -73,6 +77,10 @@ def run(sel):
 
 
 def main():
+    # a killed run (timeout, coordinator) must still restore the mutated file: SIGTERM/SIGHUP become an exception so the finally blocks run
+    import signal
+    for sg in (signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sg, lambda *a: sys.exit(143))
     killed = survived = skipped = 0
     for name, f, old, new, sel, pg in M:
         if pg and NO_PG:
