@@ -130,6 +130,8 @@ type PipelineInputs struct {
 	Evaluation *OpenedVerifiedEvaluation
 	// RequireNativeEvaluation fails the check when the evaluation ran through the interim bridge instead of skrun's native evaluation mode.
 	RequireNativeEvaluation bool
+	// RejectStandInEvaluation fails the check when the evaluation was not driven by the scripted harness (a stand-in, or an unlabelled record).
+	RejectStandInEvaluation bool
 	PackageSig              AuthorProof
 	Provenance              AuthorProof
 	RunnerID                string
@@ -241,6 +243,8 @@ func EvaluateChecks(in PipelineInputs) []CheckV1 {
 		ev.Outcome, ev.Detail = OutcomeFailed, "the verified evaluation is bound to another package or tree digest"
 	case in.RequireNativeEvaluation && o.V.IsolationBridge != NativeEvaluationBridge:
 		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("native evaluation mode required, the evaluation used bridge %q; %s", o.V.IsolationBridge, o.V.Detail())
+	case in.RejectStandInEvaluation && o.V.HarnessAdapter != ScriptedHarnessAdapter:
+		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("the evaluation used harness adapter %q, only %q may feed production evidence; %s", o.V.HarnessAdapter, ScriptedHarnessAdapter, o.V.Detail())
 	default:
 		ev.Outcome, ev.Detail = o.V.Outcome(), o.V.Detail()
 	}

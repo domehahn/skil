@@ -23,6 +23,9 @@ const (
 	verifiedEvaluationSchema      = "skeval.verified-evaluation/v1"
 	// NativeEvaluationBridge is the isolation bridge value of skrun's native evaluation mode; "skrun-production-envelope" is the interim bridge.
 	NativeEvaluationBridge = "skrun-evaluation-mode"
+	// ScriptedHarnessAdapter is the only harness adapter that may feed production evidence: skeval's deterministic tool-call harness around the skill's real
+	// code in the real sandbox. "stand-in" (a test double, a fake agent) and anything else, including a missing label, fail the evaluation check.
+	ScriptedHarnessAdapter = "skeval-scripted"
 
 	maxVerifiedEvaluationSize = 1 << 20
 	verifiedClockSkew         = 5 * time.Minute
@@ -53,6 +56,7 @@ type VerifiedEvaluationV1 struct {
 	PolicyDigest        string `json:"policy_digest"`
 	VerifierPolicy      string `json:"verifier_policy_digest"`
 	ModelMode           string `json:"model_mode"`
+	HarnessAdapter      string `json:"harness_adapter"`
 	Counts              struct {
 		Required int `json:"required"`
 		Executed int `json:"executed"`

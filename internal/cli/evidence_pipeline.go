@@ -95,6 +95,7 @@ type buildFlags struct {
 	verifiedEval   *string
 	verifierKeys   *string
 	allowNonNative *bool
+	allowStandIn   *bool
 }
 
 func (a *App) bindBuildFlags(fs *flag.FlagSet) buildFlags {
@@ -109,6 +110,7 @@ func (a *App) bindBuildFlags(fs *flag.FlagSet) buildFlags {
 		evalResult:     fs.String("eval-result", "", "REFUSED: a skil eval-result is not evaluation evidence; use --verified-evaluation"),
 		verifiedEval:   fs.String("verified-evaluation", "", "skeval Verified Evaluation (DSSE application/vnd.skeval.verified-evaluation.v1+json) signed by an evaluation-verifier key"),
 		verifierKeys:   fs.String("evaluation-verifier-keys", "", "JSON {key_id: base64 public key} of the trusted evaluation-VERIFIER keys (never runner, author or evidence keys)"),
+		allowStandIn:   fs.Bool("allow-stand-in-evaluation", false, "TEST ONLY: accept a verified evaluation labelled harness_adapter=stand-in (by default the evaluation check fails for it)"),
 		allowNonNative: fs.Bool("allow-non-native-evaluation", false, "TEST ONLY: accept a verified evaluation that did not run in skrun native evaluation mode (by default the evaluation check fails for it)"),
 	}
 }
@@ -197,8 +199,8 @@ func (a *App) buildEvidence(ctx context.Context, source string, bf buildFlags) (
 		if err := opened.BindTo("sha256:"+art.PackageDigest, treeDigest); err != nil {
 			return nil, fmt.Errorf("--verified-evaluation refused: %w", err)
 		}
-		in.Evaluation, in.RequireNativeEvaluation = opened, !*bf.allowNonNative
-	} else if *bf.verifierKeys != "" || *bf.allowNonNative {
+		in.Evaluation, in.RequireNativeEvaluation, in.RejectStandInEvaluation = opened, !*bf.allowNonNative, !*bf.allowStandIn
+	} else if *bf.verifierKeys != "" || *bf.allowNonNative || *bf.allowStandIn {
 		return nil, errors.New("--evaluation-verifier-keys and --allow-non-native-evaluation only make sense with --verified-evaluation")
 	}
 	if *bf.packageSig != "" {
