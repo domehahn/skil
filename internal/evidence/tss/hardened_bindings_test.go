@@ -42,7 +42,20 @@ func TestHardenedBindsEveryInputToTheEvidence(t *testing.T) {
 		{"a stand-in evaluation presented as an executed one", func(e *hEnv) (hReq, *Peer) {
 			return e.build(t, func(p *evidence.PipelineInputs, i *Inputs) {
 				ve := vetest.Positive("sha256:"+pkgHex, hTree, e.now)
+				vetest.Scripted(ve) // a stand-in runs commands in skrun's native mode, like the scripted harness
 				ve["harness_adapter"] = "stand-in"
+				raw := vetest.Sign(e.veKey, ve)
+				opened, err := evidence.OpenVerifiedEvaluation(raw, vetest.KeyMap(e.veKey.Public().(ed25519.PublicKey)), e.now)
+				if err != nil {
+					t.Fatal(err)
+				}
+				i.VerifiedEvaluation, p.Evaluation = raw, opened
+			}, nil), peer
+		}, "cannot be verified"},
+		{"a purely scripted evaluation presented as an executed one", func(e *hEnv) (hReq, *Peer) {
+			return e.build(t, func(p *evidence.PipelineInputs, i *Inputs) {
+				ve := vetest.Positive("sha256:"+pkgHex, hTree, e.now)
+				vetest.Scripted(ve) // production evidence never rests on a purely scripted evaluation
 				raw := vetest.Sign(e.veKey, ve)
 				opened, err := evidence.OpenVerifiedEvaluation(raw, vetest.KeyMap(e.veKey.Public().(ed25519.PublicKey)), e.now)
 				if err != nil {

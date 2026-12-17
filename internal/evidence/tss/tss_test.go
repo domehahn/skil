@@ -26,7 +26,6 @@ type env struct {
 	runnerKey  ed25519.PrivateKey
 	signerPub  string
 	signerID   string
-	authorKey  *evidence.FileSigner
 	evidenceFn func(author ...string) ([]byte, string)
 }
 
