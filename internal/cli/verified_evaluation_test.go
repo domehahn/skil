@@ -65,7 +65,7 @@ func TestVerifiedEvaluationOutcomesThroughTheCLI(t *testing.T) {
 			t.Errorf("%s: evaluation=%s complete=%v, want %s / %v", name, got, ev.Complete, c.outcome, c.complete)
 		}
 		for _, ch := range ev.Checks {
-			if ch.ID == evidence.CheckEvaluation && (!strings.Contains(ch.Detail, "record_digest=sha256:") || !strings.Contains(ch.Detail, "isolation_bridge=skrun-evaluation-mode")) {
+			if ch.ID == evidence.CheckEvaluation && (!strings.Contains(ch.Detail, "record_digest=sha256:") || !strings.Contains(ch.Detail, "isolation_bridge=adp-harness-driver") || !strings.Contains(ch.Detail, "harness_adapter=adp-harness model_mode=provider")) {
 				t.Errorf("%s: audit fields missing from the check detail: %q", name, ch.Detail)
 			}
 		}

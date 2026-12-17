@@ -130,12 +130,17 @@ type PipelineInputs struct {
 	Evaluation *OpenedVerifiedEvaluation
 	// RequireNativeEvaluation fails the check when the evaluation ran through the interim bridge instead of skrun's native evaluation mode.
 	RequireNativeEvaluation bool
-	// RejectStandInEvaluation fails the check when the evaluation was not driven by the scripted harness (a stand-in, or an unlabelled record).
+	// RejectStandInEvaluation fails the check when the evaluation was driven by neither the ADP agent harness with a real provider model
+	// (adp-harness, model_mode provider) nor the scripted harness (a stand-in, an unlabelled or unknown adapter, or adp-harness without a provider model).
 	RejectStandInEvaluation bool
-	PackageSig              AuthorProof
-	Provenance              AuthorProof
-	RunnerID                string
-	ScanResultDigest        string
+	// RejectScriptedOnlyEvaluation marks production evidence: it fails the check when the evaluation is purely scripted (harness adapter
+	// skeval-scripted). Production evidence rests on adp-harness with a real provider model. The CLI sets it unless --allow-scripted-evaluation
+	// (non-production) is given; the hardened signing service always sets it.
+	RejectScriptedOnlyEvaluation bool
+	PackageSig                   AuthorProof
+	Provenance                   AuthorProof
+	RunnerID                     string
+	ScanResultDigest             string
 	// TreeDigest, when set, is recorded as subject.tree_digest (the signed archive-to-tree mapping, S-18).
 	TreeDigest      string
 	ArtifactName    string
@@ -241,10 +246,14 @@ func EvaluateChecks(in PipelineInputs) []CheckV1 {
 	case o.BindTo("sha256:"+subject, in.TreeDigest) != nil:
 		// The CLI refuses before it gets here; this is the defence for library callers.
 		ev.Outcome, ev.Detail = OutcomeFailed, "the verified evaluation is bound to another package or tree digest"
-	case in.RequireNativeEvaluation && o.V.IsolationBridge != NativeEvaluationBridge:
-		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("native evaluation mode required, the evaluation used bridge %q; %s", o.V.IsolationBridge, o.V.Detail())
-	case in.RejectStandInEvaluation && o.V.HarnessAdapter != ScriptedHarnessAdapter:
-		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("the evaluation used harness adapter %q, only %q may feed production evidence; %s", o.V.HarnessAdapter, ScriptedHarnessAdapter, o.V.Detail())
+	case in.RequireNativeEvaluation && o.V.IsolationBridge != o.V.NativeBridge():
+		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("native evaluation mode required, the evaluation (harness adapter %q) used bridge %q instead of %q; %s", o.V.HarnessAdapter, o.V.IsolationBridge, o.V.NativeBridge(), o.V.Detail())
+	case in.RejectStandInEvaluation && o.V.HarnessAdapter != ADPHarnessAdapter && o.V.HarnessAdapter != ScriptedHarnessAdapter:
+		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("the evaluation used harness adapter %q, a stand-in never feeds evidence (only %q with a provider model, or %q outside production); %s", o.V.HarnessAdapter, ADPHarnessAdapter, ScriptedHarnessAdapter, o.V.Detail())
+	case in.RejectStandInEvaluation && o.V.HarnessAdapter == ADPHarnessAdapter && o.V.ModelMode != ProviderModelMode:
+		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("the adp-harness evaluation did not use a real provider model (model_mode %q, required %q); %s", o.V.ModelMode, ProviderModelMode, o.V.Detail())
+	case in.RejectScriptedOnlyEvaluation && o.V.HarnessAdapter == ScriptedHarnessAdapter:
+		ev.Outcome, ev.Detail = OutcomeFailed, fmt.Sprintf("purely scripted evaluation (harness adapter %q): production evidence requires an evaluation by the ADP agent harness with a real model (%q, model_mode %q); %s", ScriptedHarnessAdapter, ADPHarnessAdapter, ProviderModelMode, o.V.Detail())
 	default:
 		ev.Outcome, ev.Detail = o.V.Outcome(), o.V.Detail()
 	}

@@ -96,6 +96,7 @@ type buildFlags struct {
 	verifierKeys   *string
 	allowNonNative *bool
 	allowStandIn   *bool
+	allowScripted  *bool
 }
 
 func (a *App) bindBuildFlags(fs *flag.FlagSet) buildFlags {
@@ -111,6 +112,7 @@ func (a *App) bindBuildFlags(fs *flag.FlagSet) buildFlags {
 		verifiedEval:   fs.String("verified-evaluation", "", "skeval Verified Evaluation (DSSE application/vnd.skeval.verified-evaluation.v1+json) signed by an evaluation-verifier key"),
 		verifierKeys:   fs.String("evaluation-verifier-keys", "", "JSON {key_id: base64 public key} of the trusted evaluation-VERIFIER keys (never runner, author or evidence keys)"),
 		allowStandIn:   fs.Bool("allow-stand-in-evaluation", false, "TEST ONLY: accept a verified evaluation labelled harness_adapter=stand-in (by default the evaluation check fails for it)"),
+		allowScripted:  fs.Bool("allow-scripted-evaluation", false, "NON-PRODUCTION: accept a purely scripted verified evaluation (harness_adapter=skeval-scripted); by default the evaluation check fails for it because production evidence requires adp-harness with a provider model, and the hardened signing service and skgate in production refuse it"),
 		allowNonNative: fs.Bool("allow-non-native-evaluation", false, "TEST ONLY: accept a verified evaluation that did not run in skrun native evaluation mode (by default the evaluation check fails for it)"),
 	}
 }
@@ -200,8 +202,9 @@ func (a *App) buildEvidence(ctx context.Context, source string, bf buildFlags) (
 			return nil, fmt.Errorf("--verified-evaluation refused: %w", err)
 		}
 		in.Evaluation, in.RequireNativeEvaluation, in.RejectStandInEvaluation = opened, !*bf.allowNonNative, !*bf.allowStandIn
-	} else if *bf.verifierKeys != "" || *bf.allowNonNative || *bf.allowStandIn {
-		return nil, errors.New("--evaluation-verifier-keys and --allow-non-native-evaluation only make sense with --verified-evaluation")
+		in.RejectScriptedOnlyEvaluation = !*bf.allowScripted
+	} else if *bf.verifierKeys != "" || *bf.allowNonNative || *bf.allowStandIn || *bf.allowScripted {
+		return nil, errors.New("--evaluation-verifier-keys, --allow-non-native-evaluation, --allow-stand-in-evaluation and --allow-scripted-evaluation only make sense with --verified-evaluation")
 	}
 	if *bf.packageSig != "" {
 		var st skil.PackageStatement
