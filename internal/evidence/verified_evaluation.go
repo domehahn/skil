@@ -21,11 +21,25 @@ import (
 const (
 	VerifiedEvaluationPayloadType = "application/vnd.skeval.verified-evaluation.v1+json"
 	verifiedEvaluationSchema      = "skeval.verified-evaluation/v1"
-	// NativeEvaluationBridge is the isolation bridge value of skrun's native evaluation mode; "skrun-production-envelope" is the interim bridge.
+	// NativeEvaluationBridge is the isolation bridge value of skrun's native evaluation mode; "skrun-production-envelope" is the interim bridge. It is
+	// the native bridge of every command (skeval-scripted, stand-in) evaluation.
 	NativeEvaluationBridge = "skrun-evaluation-mode"
-	// ScriptedHarnessAdapter is the only harness adapter that may feed production evidence: skeval's deterministic tool-call harness around the skill's real
-	// code in the real sandbox. "stand-in" (a test double, a fake agent) and anything else, including a missing label, fail the evaluation check.
+	// ADPHarnessBridge is the bridge of an adp-harness evaluation (skeval record.BridgeADPHarness): its agent cases are executed by the pinned agent
+	// driver, not through skrun. It is the native bridge of an adp-harness evaluation and of nothing else.
+	ADPHarnessBridge = "adp-harness-driver"
+
+	// Harness adapters (skeval record Model.Adapter, repeated as harness_adapter).
+	//
+	// ADPHarnessAdapter is the adapter production evidence rests on: the cases were executed by the ADP agent harness with a REAL model
+	// (model_mode ProviderModelMode, metered by the skeval runner). It counts only with model_mode "provider".
+	ADPHarnessAdapter = "adp-harness"
+	// ScriptedHarnessAdapter is skeval's deterministic tool-call harness around the skill's real code in the real sandbox. No agent or model decides
+	// anything, so a purely scripted evaluation does not feed production evidence (PipelineInputs.RejectScriptedOnlyEvaluation); it remains a valid,
+	// non-stand-in adapter outside production. "stand-in" (a test double, a fake agent) and anything else, including a missing label, fail the
+	// evaluation check (PipelineInputs.RejectStandInEvaluation).
 	ScriptedHarnessAdapter = "skeval-scripted"
+	// ProviderModelMode is the model_mode of an evaluation with a real, runner-metered provider model.
+	ProviderModelMode = "provider"
 
 	maxVerifiedEvaluationSize = 1 << 20
 	verifiedClockSkew         = 5 * time.Minute
@@ -210,8 +224,17 @@ func (v *VerifiedEvaluationV1) Outcome() string {
 
 // Detail keeps the audit fields of rule 4 in the check detail.
 func (v *VerifiedEvaluationV1) Detail() string {
-	return fmt.Sprintf("record_digest=%s spec_digest=%s authorization_id=%s runner_digest=%s isolation_backend=%s isolation_bridge=%s required=%d executed=%d passed=%d failed=%d coverage_sufficient=%v",
-		v.RecordDigest, v.SpecDigest, v.AuthorizationID, v.RunnerDigest, v.IsolationBackend, v.IsolationBridge, v.Counts.Required, v.Counts.Executed, v.Counts.Passed, v.Counts.Failed, v.CoverageSufficient)
+	return fmt.Sprintf("record_digest=%s spec_digest=%s authorization_id=%s runner_digest=%s isolation_backend=%s isolation_bridge=%s harness_adapter=%s model_mode=%s required=%d executed=%d passed=%d failed=%d coverage_sufficient=%v",
+		v.RecordDigest, v.SpecDigest, v.AuthorizationID, v.RunnerDigest, v.IsolationBackend, v.IsolationBridge, v.HarnessAdapter, v.ModelMode, v.Counts.Required, v.Counts.Executed, v.Counts.Passed, v.Counts.Failed, v.CoverageSufficient)
+}
+
+// NativeBridge is the bridge an evaluation of this adapter must name to count as native: the agent-driver bridge for adp-harness, skrun's native
+// evaluation mode for every other adapter.
+func (v *VerifiedEvaluationV1) NativeBridge() string {
+	if v.HarnessAdapter == ADPHarnessAdapter {
+		return ADPHarnessBridge
+	}
+	return NativeEvaluationBridge
 }
 
 // rejectDuplicateMembers fails on a JSON object with a repeated member name at any depth.

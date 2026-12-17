@@ -113,7 +113,7 @@ skeval runs the skill's evaluation cases in an isolated sandbox, has an independ
 
 ```
 skil evidence build skill.tgz ... --verified-evaluation verified-evaluation.dsse.json --evaluation-verifier-keys verifier-keys.json \
-    [--allow-non-native-evaluation]
+    [--allow-non-native-evaluation] [--allow-stand-in-evaluation] [--allow-scripted-evaluation]
 ```
 
 `--evaluation-verifier-keys` is the operator's JSON `{key_id: base64 public key}` of the trusted VERIFIER keys (the id is the fingerprint of the key).
@@ -124,9 +124,10 @@ runner, an author, an evidence signer or an unknown key, and an unsigned or tamp
 required case); `subject.package_digest` is not the package being attested or `subject.tree_digest` is not the tree digest of the evidence subject; or
 a configured verifier key is also an author key. The evidence signer may not be the verifier key (`separation of duties`).
 
-The check detail keeps `record_digest`, `spec_digest`, `authorization_id`, `runner_digest`, `isolation_backend` and `isolation_bridge`
-(skeval rule 4); the check `result_digest` is the record digest and `pipeline.evaluation_verifier_key_id` names the verifier key.
-`--allow-non-native-evaluation` is TEST ONLY: by default the check FAILS unless the evaluation ran in skrun native evaluation mode (`skrun-evaluation-mode`).
+The check detail keeps `record_digest`, `spec_digest`, `authorization_id`, `runner_digest`, `isolation_backend`, `isolation_bridge`,
+`harness_adapter` and `model_mode` (skeval rule 4); the check `result_digest` is the record digest and `pipeline.evaluation_verifier_key_id` names the
+verifier key. `--allow-non-native-evaluation` is TEST ONLY: by default the check FAILS unless the evaluation used the native bridge of its adapter
+(`adp-harness-driver` for `adp-harness`, skrun native evaluation mode `skrun-evaluation-mode` for every other adapter).
 
 `complete` is still derived from the checks only: a positive Verified Evaluation makes the `evaluation` check `executed`; it never sets `complete`
 by itself and never relaxes another check. skgate re-derives the same check from the same file (`assurance.require_evaluation`).
@@ -235,13 +236,21 @@ the runner (hermetic, attested builds) is out of scope here.
 
 The record names what stood in for the agent harness (`model.adapter`) and the signed Verified Evaluation repeats it as `harness_adapter`.
 
-* `skeval-scripted` is skeval's deterministic tool-call harness around the skill's real code in the real sandbox. It is the only adapter that feeds
-  production evidence. It is NOT the ADP agent harness: no agent or model decides anything, so the evaluation shows how the skill's code behaves under the
-  specified cases, not how an agent that uses the skill behaves.
+* `adp-harness`: the cases were executed by the ADP agent harness (a pinned agent driver) with a REAL model served by the skeval runner through its
+  metered loopback endpoint (`model_mode: provider`, bridge `adp-harness-driver`). It is the adapter production evidence rests on. An `adp-harness`
+  evaluation whose `model_mode` is not `provider` fails the check ("did not use a real provider model"; overridden only by the test-only
+  `--allow-stand-in-evaluation`).
+* `skeval-scripted` is skeval's deterministic tool-call harness around the skill's real code in the real sandbox. It is NOT the ADP agent harness: no
+  agent or model decides anything, so the evaluation shows how the skill's code behaves under the specified cases, not how an agent that uses the skill
+  behaves. **A purely scripted evaluation no longer feeds production evidence**: by default `evidence build` fails the `evaluation` check for it
+  ("purely scripted evaluation ... production evidence requires an evaluation by the ADP agent harness with a real model"), so the evidence is not
+  complete. `--allow-scripted-evaluation` (NON-PRODUCTION) lets it count, for evidence meant for non-production gates (skgate accepts a scripted
+  evaluation outside production and refuses it in production with `SKGATE-EVALUATION-SCRIPTED-ONLY`). The hardened signing service
+  (`tss serve --hardened`) always applies the production rule, so evidence built with the switch is refused there (it re-derives a failed check).
 * `stand-in` (`skeval eval --stand-in`: a test double or fake agent) is labelled in the record. skil fails the `evaluation` check for it (override
   `--allow-stand-in-evaluation`, test only; the hardened signing service never accepts it) and skgate denies it with `SKGATE-EVALUATION-STAND-IN` unless
   `assurance.stand_in_environments` names the (non-production) environment; `--production` refuses a policy that lists any. An unlabelled or unknown
   adapter is treated like a stand-in.
-* **Gap:** an evaluation against the real ADP agent harness (adp/harness_runtime.py, a Temporal activity needing model credentials and the cluster) cannot
-  run in the evaluation sandbox, which has no network and no secrets by design; no native adapter for it exists. This must be decided by the platform
-  owner (what would count as an evaluation of agent behaviour) before such an adapter is built.
+  `--allow-scripted-evaluation` never admits a stand-in.
+* The earlier gap (no adapter for the real ADP agent harness) is closed by skeval's `adp-harness` adapter. Its evaluation authorization must grant
+  `model: provider` with a hard budget (skgate `policy.evaluation.provider_model`).

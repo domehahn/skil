@@ -430,11 +430,15 @@ func TestPositiveVerifiedEvaluationIsTheOnlyPathToComplete(t *testing.T) {
 			t.Fatalf("evaluation check does not carry the audit fields: %+v", c)
 		}
 	}
-	// native mode required and satisfied
+	// native mode required and satisfied: the agent-driver bridge for adp-harness, skrun's native evaluation mode for a scripted evaluation
 	in.RequireNativeEvaluation = true
-	in.Evaluation = openVE(func(m map[string]any) { m["isolation_bridge"] = NativeEvaluationBridge })
+	in.Evaluation = openVE(func(m map[string]any) { m["isolation_bridge"] = ADPHarnessBridge })
 	if ev, err := BuildPipelineEvidence(in); err != nil || !ev.Complete {
-		t.Fatalf("native bridge: %v %v", err, ev)
+		t.Fatalf("adp-harness native bridge: %v %v", err, ev)
+	}
+	in.Evaluation = openVE(vetest.Scripted)
+	if ev, err := BuildPipelineEvidence(in); err != nil || !ev.Complete {
+		t.Fatalf("scripted native bridge (non-production): %v %v", err, ev)
 	}
 	// without the evaluation there is no complete=true, whatever else holds
 	in = completeInputs()

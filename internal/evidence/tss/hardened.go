@@ -516,7 +516,7 @@ func (s *Service) rederive(h *Hardened, ev *evidence.SecurityEvidenceV1, req Sig
 	pkgHex := strings.TrimPrefix(ev.Subject.Digest, "sha256:")
 	pi := evidence.PipelineInputs{Scan: scan, ContractPresent: in.ContractPresent, Verification: ev.Verification, RunnerID: req.Proof.RunnerID,
 		ScanResultDigest: sha(in.ScanResult), ArtifactName: ev.Subject.Name, ArtifactVersion: ev.Subject.Version, Now: ev.IssuedAt, TTL: ev.ExpiresAt.Sub(ev.IssuedAt),
-		TreeDigest: ev.Subject.TreeDigest, RequireNativeEvaluation: true, RejectStandInEvaluation: true}
+		TreeDigest: ev.Subject.TreeDigest, RequireNativeEvaluation: true, RejectStandInEvaluation: true, RejectScriptedOnlyEvaluation: true}
 	if len(in.VerifiedEvaluation) > 0 {
 		opened, err := evidence.OpenVerifiedEvaluation(in.VerifiedEvaluation, h.VerifierKeys, s.now())
 		if err != nil {

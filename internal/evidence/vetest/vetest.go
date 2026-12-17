@@ -14,7 +14,9 @@ import (
 
 const PayloadType = "application/vnd.skeval.verified-evaluation.v1+json"
 
-// Positive returns a positive, complete verified evaluation for the package and tree digests as a generic map, so tests can bend single members.
+// Positive returns a positive, complete, production-capable verified evaluation for the package and tree digests as a generic map, so tests can bend
+// single members: the ADP agent harness (adp-harness) with a real provider model over the agent-driver bridge. Scripted bends it into a purely
+// scripted one (which production evidence refuses).
 func Positive(pkgDigest, treeDigest string, now time.Time) map[string]any {
 	d := func(c string) string { return "sha256:" + strings.Repeat(c, 64) }
 	return map[string]any{
@@ -22,14 +24,20 @@ func Positive(pkgDigest, treeDigest string, now time.Time) map[string]any {
 		"subject":        map[string]any{"artifact_digest": treeDigest, "package_digest": pkgDigest, "tree_digest": treeDigest},
 		"record_digest":  d("1"), "spec_digest": d("2"), "suite_digest": d("3"), "authorization_id": "ea-test-1", "authorization_digest": d("4"),
 		"task_id": "task-1", "run_id": "run-1", "runner_key_id": d("5"), "runner_identity": "skeval-runner", "runner_version": "0.1.0", "runner_digest": d("6"),
-		"harness_digest": d("7"), "isolation_backend": "skrun", "isolation_bridge": "skrun-evaluation-mode", "policy_digest": d("8"),
-		"verifier_policy_digest": d("9"), "model_mode": "scripted", "harness_adapter": "skeval-scripted",
+		"harness_digest": d("7"), "isolation_backend": "adp-harness:docker", "isolation_bridge": "adp-harness-driver", "policy_digest": d("8"),
+		"verifier_policy_digest": d("9"), "model_mode": "provider", "harness_adapter": "adp-harness",
 		"counts":              map[string]any{"required": 6, "executed": 6, "passed": 6, "failed": 0, "skipped": 0, "errors": 0},
 		"coverage_sufficient": true, "executed_all_required": true, "passed": true,
 		"observations_digest": d("a"), "results_digest": d("b"),
 		"verified_at": now.UTC().Format(time.RFC3339), "expires_at": now.Add(2 * time.Hour).UTC().Format(time.RFC3339),
 		"verifier_key_id": "",
 	}
+}
+
+// Scripted turns a verified evaluation into a purely scripted one: skeval's scripted harness (skeval-scripted, model_mode scripted) in skrun's native
+// evaluation mode.
+func Scripted(ve map[string]any) {
+	ve["harness_adapter"], ve["model_mode"], ve["isolation_bridge"], ve["isolation_backend"] = "skeval-scripted", "scripted", "skrun-evaluation-mode", "skrun"
 }
 
 // Sign signs the payload as the verifier (verifier_key_id is set to the signer's fingerprint unless the test already bent it) and returns the
