@@ -1,0 +1,15 @@
+# golangci-lint v2 configuration. Go 1.25 (required by golang.org/x/text v0.39.0, GO-2026-5970) needs golangci-lint v2;
+# this keeps the v1.64 rule set the repository was linted with: the v1 default linters (errcheck, govet, ineffassign,
+# staticcheck SA*, gosimple S1*, unused) with the v1 default exclusions. New stylistic checks (ST*, QF*) are not enabled here.
+version: "2"
+linters:
+  default: standard
+  settings:
+    staticcheck:
+      checks: ["SA*", "S1*"]
+  exclusions:
+    presets:
+      - comments
+      - common-false-positives
+      - legacy
+      - std-error-handling

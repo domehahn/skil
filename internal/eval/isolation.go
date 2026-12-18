@@ -300,7 +300,7 @@ func (s *nativeSession) Wait() error {
 	select {
 	case <-s.ctx.Done():
 		_ = s.cmd.Process.Kill()
-		<-done
+		<-done //nolint:errcheck // reap the killed process; its wait error is the expected kill, the context error is returned
 		_ = s.Close()
 		return s.ctx.Err()
 	case err := <-done:
