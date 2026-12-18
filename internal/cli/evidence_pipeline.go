@@ -383,12 +383,20 @@ func (a *App) evidenceVerify(args []string) int {
 	requireTree := fs.Bool("require-tree-digest", false, "exit 1 unless the evidence carries subject.tree_digest (and, with --package, it matches the unpacked package)")
 	at := fs.String("at", "", "verify as of this RFC 3339 time (default now)")
 	revocations := fs.String("revocations", "", "revocation list JSON: evidence is INVALID when its signer key, subject digest, evidence digest or skill name@version is listed (a missing or malformed list is an error)")
+	revocationsMaxAge := fs.Duration("revocations-max-age", 0, "with --revocations: the list's updated_at must be at most this old (a stale or undated list is an error)")
+	requireRevocations := fs.Bool("require-revocations", false, "production: fail unless --revocations is given (no revocation state = unknown state)")
 	if code := parse(fs, args, 1); code != ExitOK {
 		return code
 	}
 	keys, err := loadTrustedKeys(*trustedKeys)
 	if err != nil || len(keys) == 0 {
 		return a.inputError(errors.New("--trusted-keys with at least one key is required"))
+	}
+	if *requireRevocations && *revocations == "" {
+		return a.inputError(errors.New("--require-revocations: no --revocations list given, revocation state is unknown"))
+	}
+	if *revocationsMaxAge > 0 && *revocations == "" {
+		return a.inputError(errors.New("--revocations-max-age only makes sense with --revocations"))
 	}
 	expect := *subject
 	if *pkg != "" {
@@ -421,6 +429,10 @@ func (a *App) evidenceVerify(args []string) int {
 		rev, rerr := tss.LoadRevocations(*revocations)
 		if rerr != nil {
 			return a.inputError(rerr)
+		}
+		if err := rev.CheckFresh(*revocationsMaxAge, now); err != nil {
+			fmt.Fprintln(a.Err, "evidence INVALID: revocation state unknown:", err)
+			return ExitGateFail
 		}
 		switch {
 		case ev.Pipeline != nil && slices.Contains(rev.Keys, ev.Pipeline.SignerKeyID):

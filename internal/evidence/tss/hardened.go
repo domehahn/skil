@@ -22,6 +22,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -133,6 +134,27 @@ type Revocations struct {
 	Subjects []string `json:"subjects"` // package digests
 	Evidence []string `json:"evidence"` // evidence digests
 	Skills   []string `json:"skills"`   // "name@version"
+	// UpdatedAt is when the publisher last wrote (or confirmed) the list. Optional; required when a freshness bound is configured.
+	UpdatedAt time.Time `json:"updated_at,omitzero"`
+}
+
+// ErrRevocationsStale is returned when a freshness bound is configured and the list is older, undated or dated in the future.
+var ErrRevocationsStale = errors.New("revocation list is stale: revocation state is unknown")
+
+// CheckFresh fails closed when maxAge > 0 and the list's updated_at is missing, in the future or older than maxAge.
+func (r *Revocations) CheckFresh(maxAge time.Duration, now time.Time) error {
+	if maxAge <= 0 {
+		return nil
+	}
+	switch {
+	case r.UpdatedAt.IsZero():
+		return fmt.Errorf("%w: it carries no updated_at", ErrRevocationsStale)
+	case r.UpdatedAt.After(now.Add(DefaultSkew)):
+		return fmt.Errorf("%w: updated_at lies in the future", ErrRevocationsStale)
+	case now.Sub(r.UpdatedAt) > maxAge:
+		return fmt.Errorf("%w: updated %s ago, at most %s allowed", ErrRevocationsStale, now.Sub(r.UpdatedAt).Round(time.Second), maxAge)
+	}
+	return nil
 }
 
 // LoadRevocations reads the list strictly; a missing or unreadable file is an error (fail closed), an empty list is `{}`.
@@ -146,6 +168,9 @@ func LoadRevocations(path string) (*Revocations, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&r); err != nil {
 		return nil, fmt.Errorf("revocation list: %w", err)
+	}
+	if _, err := dec.Token(); err != io.EOF {
+		return nil, errors.New("revocation list: trailing data")
 	}
 	return &r, nil
 }
@@ -305,8 +330,10 @@ func VerifyAuditLog(path string) (entries int, err error) {
 type Hardened struct {
 	Registry    *Registry
 	Revocations string // path of the revocation list (re-read per request)
-	Replay      ReplayStore
-	Audit       *AuditLog
+	// RevocationsMaxAge > 0 refuses to sign while the list's updated_at is missing or older than this (stale revocation state is unknown state).
+	RevocationsMaxAge time.Duration
+	Replay            ReplayStore
+	Audit             *AuditLog
 	// VerifierKeys are the trusted skeval evaluation-verifier keys and AuthorKeys the trusted package/provenance author keys (key id -> base64 public key).
 	VerifierKeys map[string]string
 	AuthorKeys   map[string]string
@@ -455,6 +482,9 @@ func (s *Service) SignHardened(req SignRequestV2, peer *Peer) (env *evidence.Sig
 	rev, rerr := LoadRevocations(h.Revocations)
 	if rerr != nil {
 		return nil, rerr
+	}
+	if err := rev.CheckFresh(h.RevocationsMaxAge, now); err != nil {
+		return nil, err
 	}
 	evSum := sha(req.Evidence)
 	switch {

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -451,5 +452,44 @@ func TestV1ProofIsRefusedInHardenedMode(t *testing.T) {
 	resp.Body.Close()
 	if resp.StatusCode != http.StatusForbidden {
 		t.Fatalf("v2 without an mTLS identity answered %d", resp.StatusCode)
+	}
+}
+
+func TestRevocationsFreshness(t *testing.T) {
+	now := time.Now()
+	if err := (&Revocations{}).CheckFresh(0, now); err != nil {
+		t.Fatalf("no bound configured: %v", err)
+	}
+	for name, r := range map[string]*Revocations{
+		"undated": {},
+		"stale":   {UpdatedAt: now.Add(-2 * time.Hour)},
+		"future":  {UpdatedAt: now.Add(time.Hour)},
+	} {
+		if err := r.CheckFresh(time.Hour, now); !errors.Is(err, ErrRevocationsStale) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if err := (&Revocations{UpdatedAt: now.Add(-time.Minute)}).CheckFresh(time.Hour, now); err != nil {
+		t.Errorf("fresh: %v", err)
+	}
+}
+
+func TestHardenedRefusesToSignOnAStaleRevocationList(t *testing.T) {
+	e := newH(t)
+	e.svc.Hard.RevocationsMaxAge = time.Hour
+	r := e.build(t, nil, nil)
+	_ = os.WriteFile(e.svc.Hard.Revocations, []byte(`{}`), 0o600) // undated
+	if _, err := e.svc.SignHardened(r.req, peer); !errors.Is(err, ErrRevocationsStale) {
+		t.Fatalf("undated list: %v", err)
+	}
+	r = e.build(t, nil, nil)
+	_ = os.WriteFile(e.svc.Hard.Revocations, []byte(`{"updated_at":"`+e.now.Add(-2*time.Hour).UTC().Format(time.RFC3339)+`"}`), 0o600)
+	if _, err := e.svc.SignHardened(r.req, peer); !errors.Is(err, ErrRevocationsStale) {
+		t.Fatalf("stale list: %v", err)
+	}
+	r = e.build(t, nil, nil)
+	_ = os.WriteFile(e.svc.Hard.Revocations, []byte(`{"updated_at":"`+e.now.Add(-time.Minute).UTC().Format(time.RFC3339)+`"}`), 0o600)
+	if _, err := e.svc.SignHardened(r.req, peer); err != nil {
+		t.Fatalf("fresh list refused: %v", err)
 	}
 }

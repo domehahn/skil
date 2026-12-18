@@ -28,6 +28,7 @@ func (a *App) tssServeHardened(args []string) int {
 	_ = fs.Bool("hardened", true, "hardened mode")
 	registry := fs.String("registry", "", "runner registry JSON (purpose-bound keys with validity windows, versions and workloads)")
 	revocations := fs.String("revocations", "", "revocation list JSON, re-read on every request")
+	revocationsMaxAge := fs.Duration("revocations-max-age", 0, "refuse to sign while the revocation list's updated_at is missing or older than this (0: no freshness bound)")
 	replayDir := fs.String("replay-dir", "", "persistent replay store directory")
 	auditLog := fs.String("audit-log", "", "hash-chained audit log file")
 	certFile := fs.String("tls-cert", "", "server certificate (PEM)")
@@ -99,7 +100,7 @@ func (a *App) tssServeHardened(args []string) int {
 	if err != nil {
 		return a.inputError(err)
 	}
-	svc := &tss.Service{Signer: signer, Hard: &tss.Hardened{Registry: reg, Revocations: *revocations, Replay: tss.FileReplay{Dir: *replayDir, Retention: time.Hour},
+	svc := &tss.Service{Signer: signer, Hard: &tss.Hardened{Registry: reg, Revocations: *revocations, RevocationsMaxAge: *revocationsMaxAge, Replay: tss.FileReplay{Dir: *replayDir, Retention: time.Hour},
 		Audit: &tss.AuditLog{Path: *auditLog}, VerifierKeys: vk, AuthorKeys: ak, RequirePeer: true}}
 	ln, err := net.Listen("tcp", *listen)
 	if err != nil {
