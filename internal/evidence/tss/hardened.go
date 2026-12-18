@@ -546,7 +546,7 @@ func (s *Service) rederive(h *Hardened, ev *evidence.SecurityEvidenceV1, req Sig
 	pkgHex := strings.TrimPrefix(ev.Subject.Digest, "sha256:")
 	pi := evidence.PipelineInputs{Scan: scan, ContractPresent: in.ContractPresent, Verification: ev.Verification, RunnerID: req.Proof.RunnerID,
 		ScanResultDigest: sha(in.ScanResult), ArtifactName: ev.Subject.Name, ArtifactVersion: ev.Subject.Version, Now: ev.IssuedAt, TTL: ev.ExpiresAt.Sub(ev.IssuedAt),
-		TreeDigest: ev.Subject.TreeDigest, RequireNativeEvaluation: true, RejectStandInEvaluation: true, RejectScriptedOnlyEvaluation: true}
+		TreeDigest: ev.Subject.TreeDigest, Declaration: ev.Skill, RequireNativeEvaluation: true, RejectStandInEvaluation: true, RejectScriptedOnlyEvaluation: true}
 	if len(in.VerifiedEvaluation) > 0 {
 		opened, err := evidence.OpenVerifiedEvaluation(in.VerifiedEvaluation, h.VerifierKeys, s.now())
 		if err != nil {
@@ -586,7 +586,7 @@ func (s *Service) rederive(h *Hardened, ev *evidence.SecurityEvidenceV1, req Sig
 	if !bytes.Equal(a, b) {
 		return nil, errors.New("the evidence is not what its inputs derive: a claim in it cannot be verified (complete, a check outcome, a finding or a count differs from the re-derivation)")
 	}
-	return []string{"scan_result: authenticity (bound to the registered runner key, version and workload only)", "contract_present: claimed by the runner", "verification: declared-vs-observed summary claimed by the runner"}, nil
+	return []string{"scan_result: authenticity (bound to the registered runner key, version and workload only)", "contract_present: claimed by the runner", "verification: declared-vs-observed summary claimed by the runner", "skill declaration: claimed by the runner (its declared_in files are bound to the re-derived sbom digests)"}, nil
 }
 
 // PeerFromRequest extracts the mTLS identity.

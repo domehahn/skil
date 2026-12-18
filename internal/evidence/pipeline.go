@@ -116,7 +116,10 @@ type AuthorProof struct {
 	KeyIDs        []string
 	BuilderID     string
 	PayloadDigest string
-	Detail        string
+	// SourceRepository and SourceCommit are the provenance's external parameters; set only when a trusted signature verified.
+	SourceRepository string
+	SourceCommit     string
+	Detail           string
 }
 
 // PipelineInputs is everything the evidence builder consumes. All of it is produced by the
@@ -142,7 +145,9 @@ type PipelineInputs struct {
 	RunnerID                     string
 	ScanResultDigest             string
 	// TreeDigest, when set, is recorded as subject.tree_digest (the signed archive-to-tree mapping, S-18).
-	TreeDigest      string
+	TreeDigest string
+	// Declaration, when set, is recorded as the signed `skill` member (DeriveDeclaration). The `sbom` member is always derived.
+	Declaration     *SkillDeclarationV1
 	ArtifactName    string
 	ArtifactVersion string
 	Now             time.Time
@@ -397,6 +402,24 @@ func BuildPipelineEvidence(in PipelineInputs) (*SecurityEvidenceV1, error) {
 		p.EvaluationVerifierKeyID = in.Evaluation.VerifierKeyID
 	}
 	ev.Pipeline = p
+	if in.Declaration != nil {
+		if in.Declaration.Schema != SkillDeclarationSchemaV1 {
+			return nil, fmt.Errorf("unsupported skill declaration schema %q", in.Declaration.Schema)
+		}
+		ev.Skill = normalizeDeclaration(in.Declaration)
+	}
+	license := ""
+	if ev.Skill != nil {
+		license = ev.Skill.License
+	}
+	bom, err := BuildSkillBOM(in.Scan, ev.Subject.TreeDigest, license, in.Provenance)
+	if err != nil {
+		return nil, err
+	}
+	ev.SBOM = bom
+	if err := validateCompleteness(ev); err != nil {
+		return nil, err
+	}
 	ev.EvidenceDigest = ev.ComputeEvidenceDigest()
 	return ev, nil
 }
@@ -479,6 +502,9 @@ func ValidatePipelineEvidence(e *SecurityEvidenceV1, now time.Time, sealed bool)
 		default:
 			return fmt.Errorf("check %q has unknown outcome %q", c.ID, c.Outcome)
 		}
+	}
+	if err := validateCompleteness(e); err != nil {
+		return err
 	}
 	if want := DeriveComplete(e.Checks); e.Complete != want {
 		return fmt.Errorf("complete=%v is inconsistent with the check results (derived %v)", e.Complete, want)

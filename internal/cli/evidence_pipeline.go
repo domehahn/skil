@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/domehahn/skil/internal/artifact"
+	"github.com/domehahn/skil/internal/contracts"
 	"github.com/domehahn/skil/internal/evidence"
 	"github.com/domehahn/skil/internal/evidence/tss"
 	"github.com/domehahn/skil/internal/signing"
@@ -97,6 +98,9 @@ type buildFlags struct {
 	allowNonNative *bool
 	allowStandIn   *bool
 	allowScripted  *bool
+	// operator assertions recorded in the signed `skill` declaration
+	namespace    *string
+	allowedRoles *string
 }
 
 func (a *App) bindBuildFlags(fs *flag.FlagSet) buildFlags {
@@ -113,6 +117,8 @@ func (a *App) bindBuildFlags(fs *flag.FlagSet) buildFlags {
 		verifierKeys:   fs.String("evaluation-verifier-keys", "", "JSON {key_id: base64 public key} of the trusted evaluation-VERIFIER keys (never runner, author or evidence keys)"),
 		allowStandIn:   fs.Bool("allow-stand-in-evaluation", false, "TEST ONLY: accept a verified evaluation labelled harness_adapter=stand-in (by default the evaluation check fails for it)"),
 		allowScripted:  fs.Bool("allow-scripted-evaluation", false, "NON-PRODUCTION: accept a purely scripted verified evaluation (harness_adapter=skeval-scripted); by default the evaluation check fails for it because production evidence requires adp-harness with a provider model, and the hardened signing service and skgate in production refuse it"),
+		namespace:      fs.String("namespace", "", "registry namespace the skill is published under (operator assertion, signed in skill.namespace)"),
+		allowedRoles:   fs.String("allowed-roles", "", "comma-separated agent roles the skill is allowed for (operator assertion, signed in skill.allowed_roles)"),
 		allowNonNative: fs.Bool("allow-non-native-evaluation", false, "TEST ONLY: accept a verified evaluation that did not run in skrun native evaluation mode (by default the evaluation check fails for it)"),
 	}
 }
@@ -172,6 +178,14 @@ func (a *App) buildEvidence(ctx context.Context, source string, bf buildFlags) (
 		}
 		in.Verification.DeclaredVsObservedMatch = res.Status != skil.StatusFail && len(res.Mismatches) == 0
 	}
+	// The signed declaration (license, declared capabilities, harnesses) is read from the same loaded tree the scan ran on.
+	declContract, declPath, _ := contracts.Find(art)
+	decl, err := evidence.DeriveDeclaration(evidence.DeclarationInputs{Files: art.Files, Contract: declContract, ContractPath: declPath,
+		Namespace: *bf.namespace, AllowedRoles: splitNonEmpty(*bf.allowedRoles)})
+	if err != nil {
+		return nil, fmt.Errorf("skill declaration: %w", err)
+	}
+	in.Declaration = decl
 	if *bf.evalResult != "" {
 		return nil, errors.New("--eval-result is refused: a skil eval-result is a runtime's own report and cannot make the evaluation check executed; supply skeval's Verified Evaluation with --verified-evaluation and --evaluation-verifier-keys")
 	}
@@ -380,6 +394,7 @@ func (a *App) evidenceVerify(args []string) int {
 	subject := fs.String("subject-digest", "", "expected subject digest sha256:HEX")
 	scanResult := fs.String("scan-result", "", "scan result file; its digest must equal pipeline.scan_result_digest")
 	requireComplete := fs.Bool("require-complete", false, "exit 1 unless complete=true")
+	requireSBOM := fs.Bool("require-sbom", false, "exit 1 unless the evidence carries the signed skill declaration and sbom (with --package, the sbom must list exactly the unpacked package)")
 	requireTree := fs.Bool("require-tree-digest", false, "exit 1 unless the evidence carries subject.tree_digest (and, with --package, it matches the unpacked package)")
 	at := fs.String("at", "", "verify as of this RFC 3339 time (default now)")
 	revocations := fs.String("revocations", "", "revocation list JSON: evidence is INVALID when its signer key, subject digest, evidence digest or skill name@version is listed (a missing or malformed list is an error)")
@@ -460,6 +475,16 @@ func (a *App) evidenceVerify(args []string) int {
 			return ExitGateFail
 		}
 	}
+	if ev.SBOM != nil && *pkg != "" {
+		if err := sbomMatchesPackage(ev.SBOM, *pkg); err != nil {
+			fmt.Fprintln(a.Err, "evidence INVALID:", err)
+			return ExitGateFail
+		}
+	}
+	if *requireSBOM && (ev.SBOM == nil || ev.Skill == nil) {
+		fmt.Fprintln(a.Err, "evidence is valid but carries no signed skill declaration and sbom")
+		return ExitGateFail
+	}
 	if *requireTree && ev.Subject.TreeDigest == "" {
 		fmt.Fprintln(a.Err, "evidence is valid but carries no subject.tree_digest")
 		return ExitGateFail
@@ -475,10 +500,17 @@ func (a *App) evidenceVerify(args []string) int {
 			return ExitGateFail
 		}
 	}
-	if code := boolCode(writeJSON(a.Out, map[string]any{
+	report := map[string]any{
 		"valid": true, "complete": ev.Complete, "subject": ev.Subject.Digest, "tree_digest": ev.Subject.TreeDigest, "signer_key_id": ev.Pipeline.SignerKeyID,
 		"expires_at": ev.ExpiresAt, "scan_status": ev.Scan.Status, "scan_verdict": ev.Scan.Verdict, "checks": ev.Checks,
-	}), a); code != ExitOK {
+	}
+	if ev.Skill != nil {
+		report["skill"] = ev.Skill
+	}
+	if ev.SBOM != nil {
+		report["sbom_digest"], report["sbom_files"], report["upstream"] = ev.SBOM.BOMDigest, len(ev.SBOM.Files), ev.SBOM.Upstream
+	}
+	if code := boolCode(writeJSON(a.Out, report), a); code != ExitOK {
 		return code
 	}
 	if *requireComplete && !ev.Complete {
@@ -486,6 +518,29 @@ func (a *App) evidenceVerify(args []string) int {
 		return ExitGateFail
 	}
 	return ExitOK
+}
+
+// sbomMatchesPackage recomputes the file list of the unpacked package and requires the signed sbom to list exactly it.
+func sbomMatchesPackage(b *evidence.SkillBOMV1, pkg string) error {
+	files, err := artifact.UnpackedFiles(pkg)
+	if err != nil {
+		return fmt.Errorf("cannot unpack --package for the sbom check: %w", err)
+	}
+	if len(files) != len(b.Files) {
+		return fmt.Errorf("the sbom lists %d files, the package has %d", len(b.Files), len(files))
+	}
+	want := map[string]evidence.FileRefV1{}
+	for _, f := range b.Files {
+		want[f.Path] = f
+	}
+	for _, f := range files {
+		sum := sha256.Sum256(f.Data)
+		w, ok := want[f.Path]
+		if !ok || w.SHA256 != hex.EncodeToString(sum[:]) || w.Executable != f.Executable {
+			return fmt.Errorf("the sbom does not list %s of the package as it is", f.Path)
+		}
+	}
+	return nil
 }
 
 func (a *App) evidenceTSS(args []string) int {

@@ -80,6 +80,10 @@ type SecurityEvidenceV1 struct {
 	Dependencies []DependencyV1 `json:"dependencies,omitempty" yaml:"dependencies,omitempty"`
 	Evaluation   *EvaluationV1  `json:"evaluation,omitempty" yaml:"evaluation,omitempty"`
 	Pipeline     *PipelineV1    `json:"pipeline,omitempty" yaml:"pipeline,omitempty"`
+	// Evidence completeness members (declaration.go): the signed skill declaration (namespace, license, declared capabilities, allowed
+	// harnesses and roles) and the per-skill BOM. Optional, versioned by their own schema/format strings, not part of ComputeEvidenceDigest.
+	Skill *SkillDeclarationV1 `json:"skill,omitempty" yaml:"skill,omitempty"`
+	SBOM  *SkillBOMV1         `json:"sbom,omitempty" yaml:"sbom,omitempty"`
 }
 
 // SignedEvidenceV1 wraps SecurityEvidenceV1 in a DSSE envelope.
