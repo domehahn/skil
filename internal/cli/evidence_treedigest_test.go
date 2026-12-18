@@ -50,6 +50,12 @@ func TestTreeDigestMappingNegatives(t *testing.T) {
 	sealWith := func(name string, mutate func(*evidence.SecurityEvidenceV1)) string {
 		ev := good
 		mutate(&ev)
+		if ev.SBOM != nil { // keep the sbom consistent with the (wrong) subject, so only the mapping is wrong
+			sb := *ev.SBOM
+			sb.TreeDigest = ev.Subject.TreeDigest
+			sb.BOMDigest = sb.ComputeDigest()
+			ev.SBOM = &sb
+		}
 		ev.EvidenceDigest = ev.ComputeEvidenceDigest() // a well-formed statement: only the mapping is wrong
 		raw, _ := json.Marshal(&ev)
 		in := filepath.Join(p.dir, name+"-unsigned.json")

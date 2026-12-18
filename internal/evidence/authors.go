@@ -74,6 +74,8 @@ func VerifyProvenanceProof(prov *skil.Provenance, packageDigest string, trusted 
 		p.Detail = "provenance subject does not name the package digest"
 	}
 	p.BuilderID = stmt.Predicate.RunDetails.Builder.ID
+	p.SourceRepository = stmt.Predicate.BuildDefinition.ExternalParameters["source_repository"]
+	p.SourceCommit = stmt.Predicate.BuildDefinition.ExternalParameters["source_commit"]
 	raw, _ := base64.StdEncoding.DecodeString(prov.Payload)
 	sum := sha256.Sum256(raw)
 	p.PayloadDigest = "sha256:" + hex.EncodeToString(sum[:])
