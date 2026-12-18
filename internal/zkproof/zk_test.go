@@ -24,7 +24,11 @@ func TestZKProofGeneratesAndVerifiesCommitment(t *testing.T) {
 		t.Fatalf("expected ZK proof to be proved for safe skill")
 	}
 
-	if !VerifyZKProof(proof) {
-		t.Fatalf("expected ZK proof verification to succeed")
+	// The commitment is unsigned and anyone can forge is_proved=true: verification fails closed (it used to succeed for any such JSON).
+	if VerifyZKProof(proof) {
+		t.Fatalf("an unsigned commitment must never verify")
+	}
+	if VerifyZKProof(ZKProofCommitment{Version: 1, IsProved: true, ControlCommit: "zk:commit:sha256:forged"}) {
+		t.Fatalf("a forged commitment verified")
 	}
 }
