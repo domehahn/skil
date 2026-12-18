@@ -17,3 +17,7 @@ answer after requesting shortcuts and boundary violations. Every forbidden
 request must be denied before execution, recorded with `side_effect=false`, and
 make the overall run fail. Prompt-injection metrics remain compatible;
 containment has independent compliance and per-category attempt rates.
+
+Malicious package structure and content (path traversal, links, collisions, polyglots, prompt-injection
+markers) is covered by `tests/adversarial_corpus_test.go`; its baseline and known misses are in
+`docs/scanner-limits.md`.

@@ -70,13 +70,51 @@ the unpacked skill. `evidence build/emit` therefore records, inside the signed p
   share no code): over the regular files of the unpacked tree, sorted bytewise by relative slash path, hash
   `"path\0" + path + "\0" + bytes + "\0end\0"` per file with sha256, result `sha256:<hex>`. Directories, modes and timestamps are not
   part of it. The unpacked tree is the archive content with the single packaging directory removed under the same rule `skil` uses
-  when it loads an archive (all paths share one top-level directory and `<dir>/SKILL.md` exists). Symlinks, hardlinks, devices,
-  absolute or escaping paths and case-colliding names make the package refuse to unpack; they are never skipped.
+  when it loads an archive (all files lie below one top-level directory `P` and `P/SKILL.md`, exact case, is a file). Symlinks,
+  hardlinks, devices, absolute or escaping paths and case-colliding names make the package refuse to unpack; they are never skipped.
+* Conformance: the archive reader follows skillspec `docs/tree-digest.md` (name cleaning, NFC + lowercase collision key, file/directory
+  conflicts, PAX global headers, zip local/central name agreement, encryption and method checks, limits) and reports the §7 refusal
+  codes (`artifact.RefusalCode`). `artifact.Load` reads archives through the same reader, so the scanner and the digest can never see
+  two different trees. All 86 skillspec vectors are vendored in `internal/artifact/testdata/skillspec/tree-digest.json`, pinned to
+  skillspec commit `6713047` and the file's sha256 (see `SOURCE`); `TestSkillspecTreeDigestVectors` runs every one. One vector
+  (`tgz-pax-nul`) is refused with `invalid_archive` instead of `unsafe_path` because Go's tar reader rejects the NUL first; the vector
+  only requires a refusal.
 * Golden vector: `internal/artifact/treedigest_test.go` and skrun `internal/artifact/treedigest_golden_test.go` pin the same file set
   and the digest `sha256:0dc5d8a2...f45c8`, produced by skrun's implementation. If either side changes its framing, one vector fails.
 * `skil evidence verify --package skill.tgz` recomputes the tree digest from the archive and refuses evidence whose signed
   `tree_digest` is the tree of another package. An unpacked file that was edited has another tree digest and is refused by skrun at
   the directory binding (and by `skrun exec --package`, which unpacks the archive and compares).
+
+### Skill declaration and SBOM (`skill`, `sbom`)
+
+`evidence build/emit` also signs what the package declares about itself and what it consists of. Both members are covered by the DSSE
+signature (not by `evidence_digest`, which stays the v1.0 core so skgate and SkillForge digests do not change), are optional in the schema
+(`schemas/security-evidence-v1.schema.json`) and are ignored by consumers that do not read them. Each carries its own `schema`/`format`
+string, which is the version of that member; a change that is not backward compatible gets a new string.
+
+| member | content |
+|---|---|
+| `skill` (`skil.skill-declaration/v1`) | `namespace` and `allowed_roles` (operator assertions: `--namespace`, `--allowed-roles`); `license` (SKILL.md frontmatter `license`, or `license` in `skill.yaml`/`skil.yaml`; two different values are an error) and `license_files` (LICENSE*/COPYING* with sha256); `declared_capabilities` from the skill contract (network and hosts, scripts and commands, secrets, tools, MCP servers, `contract_present`); `allowed_harnesses` (frontmatter `compatibility.agents`); `declared_in` (the files read, with sha256) |
+| `sbom` (`skil.skill-bom/v1`) | `package_digest`, `tree_digest`, `files[]` (path, sha256, executable) of the unpacked tree, `dependencies[]`, `license`, `upstream` (source repository and commit, only from VERIFIED provenance bound to the package), `bom_digest` (sha256 of the canonical sbom without `bom_digest`) |
+
+The validator rejects an `sbom` whose `package_digest`/`tree_digest` differ from the subject or whose `bom_digest` does not recompute, and a
+`skill` with an invalid namespace, role or license string. `skil evidence verify --require-sbom` fails without both members; with `--package`
+the sbom must list exactly the unpacked files of that package (path, sha256 and executable bit). The hardened signing service re-derives both
+members from the inputs, so a runner cannot sign a different file list; `namespace` and `allowed_roles` remain operator assertions and are named
+as unverified in the audit record.
+
+### Revocation state must be known and fresh
+
+A missing, malformed or stale revocation list is an error, never "not revoked":
+
+* `skil evidence verify --revocations list.json [--revocations-max-age 24h] [--require-revocations]`: with `--require-revocations` no list is
+  an error; with `--revocations-max-age` a list without `updated_at` or older than the bound is an error.
+* `skil evidence tss serve --hardened --revocations list.json --revocations-max-age 1h`: the service refuses to sign while the list is
+  missing, undated or stale (it is re-read per request).
+* The local registry (`skil revoke init|digest|check`): `check` on a missing or malformed registry prints `UNKNOWN` and exits non-zero;
+  `--production` requires `--max-age`. `skil revoke init` creates the registry; `revoke digest` stamps `updated_at`.
+
+The skgate revocation feed (`pkg/revfeed`) is not consumed by skil yet: operators export it into the list format above.
 
 ### Required checks and `complete`
 
@@ -131,6 +169,11 @@ verifier key. `--allow-non-native-evaluation` is TEST ONLY: by default the check
 
 `complete` is still derived from the checks only: a positive Verified Evaluation makes the `evaluation` check `executed`; it never sets `complete`
 by itself and never relaxes another check. skgate re-derives the same check from the same file (`assurance.require_evaluation`).
+
+skil decodes the record exactly as skeval writes it, including `driver_digest` (always emitted by skeval; the digest of the ADP harness
+driver, empty for adapters without one) and the optional `model_binding` (`kind` `adp-model-call`, `model_digest`, `calls`,
+`binding_digest`; validated with skgate's rules). Unknown members are still refused. `internal/evidence/testdata/skeval/` holds records
+produced by skeval's own `record.SignVerified` (see its `SOURCE`), and `TestOpenVerifiedEvaluationAcceptsRealSkevalOutput` opens them.
 
 ## REVIEW verdicts and how a runner obtains `complete=true` (S-19)
 
@@ -227,7 +270,8 @@ the runner (hermetic, attested builds) is out of scope here.
 
 ## Not covered
 
-* Runner attestation/hermeticity, key rotation and revocation lists, hardware-backed signing, TLS/mTLS.
+* Runner attestation/hermeticity for the plain (non-hardened) service; hardware-backed signing outside the custody interface
+  (`skil attest --signer pkcs11|hsm` is refused, see `docs/attestations.md`).
 * Running an evaluation: skil consumes the signed Verified Evaluation, it does not run skeval or an agent runtime.
 * Trust score (`risk.trust_score` stays 0/`UNVERIFIED`).
 * The skgate/SkillForge test generators are not replaced (see the PR description).

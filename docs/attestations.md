@@ -34,6 +34,16 @@ count, and payload digest. Policy counts a passing external scanner only after
 payload hashing, verdict evaluation, signature verification, age checks, and
 scanner-specific key binding all succeed.
 
+## Signers that are not implemented fail closed
+
+`skil attest` signs only with a real Ed25519 key file (`--signing-key`, `--signer file`). `--signer pkcs11`,
+`--signer hsm` and every other value are refused before anything is scanned (exit 2, `hardware signer
+unavailable`); earlier versions signed with the software key and labelled the result `hardware.*`. There is
+no hardware or session placeholder: `--session-bound` requires `--session-context file.json`
+(`{system_prompt, temperature, seed, session_memory}`; non-empty `system_prompt`, finite temperature >= 0) and binds the domain-separated
+`skil.session-context/v1` digest of that context into the signed attestation. `skil zk prove` produces a
+SHA-256 commitment, not a zero-knowledge proof, and `skil zk verify` always reports that it cannot verify one.
+
 ## Attaching an attestation to a published skill version
 
 An attestation file is otherwise just local evidence. `skpm attest
