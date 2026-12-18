@@ -2,6 +2,14 @@
 
 ## Unreleased — Continuous Agentic Assurance
 
+- Removed fake signers and placeholders (fail closed): `skil attest --signer pkcs11|hsm` (and any non-`file` signer) is refused before scanning instead of signing with the software key under a `hardware.*` label; `--session-bound` now requires `--session-context FILE` with a real session and binds a domain-separated digest instead of hard-coded values; `skil zk verify` no longer reports a commitment as a verified zero-knowledge proof. `signing.SignAttestationHardware` always returns `ErrHardwareSignerUnavailable`.
+- Tree digest and archive loading conform to skillspec `docs/tree-digest.md` (commit 6713047): one reader for the scanner and the digest, skillspec refusal codes, NFC/case collisions, file/directory conflicts, PAX global headers, zip name mismatch/encryption/method checks; all 86 vendored vectors pass and the golden digest is unchanged. Archives that earlier loaded (e.g. zip local/central name mismatch, last-wins duplicates) are now refused.
+- SecurityEvidenceV1 gains the signed, optional `skill` (`skil.skill-declaration/v1`: namespace, license, declared capabilities, harnesses, roles) and `sbom` (`skil.skill-bom/v1`: file list, dependencies, license, verified upstream) members; `evidence_digest` is unchanged. New flags: `evidence build --namespace --allowed-roles`, `evidence verify --require-sbom`.
+- Revocation fails closed: a missing, malformed or stale list is an error (`evidence verify --require-revocations --revocations-max-age`, hardened TSS `--revocations-max-age`, `skil revoke init`, `revoke check --max-age --production`). Previously a missing registry meant "not revoked".
+- skeval Verified Evaluation decoding accepts skeval's `driver_digest` and `model_binding` members (previously every real skeval record was refused as having an unknown member); tested with records produced by skeval itself.
+- Added the adversarial corpus test (`tests/adversarial_corpus_test.go`, `docs/scanner-limits.md`); directory symlinks now produce a loader diagnostic.
+- Go 1.25.0 and golang.org/x/text v0.39.0 (GO-2026-5970).
+
 - Added the signed SecurityEvidenceV1 pipeline (`skil evidence build|sign|emit|verify|tss`, `skil keygen`, `docs/EVIDENCE_PIPELINE.md`): `complete` is derived only from required checks that actually executed, the evidence signer must differ from the package/provenance signers, and a reference Trusted Signing Service interface is provided (skil#130).
 - Added digest-bound authorization constraints, lifecycle continuity states, child `AssuranceContext` delta closure, and bounded evidence-backed delegation escalation detection.
 - Added per-unit work accounting, hierarchical child budgets, explicit result receive/validate/commit/complete states, and truthful runtime-derived observer identity.

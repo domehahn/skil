@@ -42,9 +42,10 @@ func Load(source string, opts Options) (skil.Artifact, error) {
 		return skil.Artifact{}, errors.New("top-level symlink sources are not allowed")
 	}
 	var files []skil.File
+	var skipped []skil.Diagnostic
 	switch {
 	case info.IsDir():
-		files, err = loadDir(source, opts)
+		files, skipped, err = loadDir(source, opts)
 	case strings.HasSuffix(strings.ToLower(source), ".zip"):
 		files, err = loadZIP(source)
 	case strings.HasSuffix(strings.ToLower(source), ".tgz") || strings.HasSuffix(strings.ToLower(source), ".tar.gz"):
@@ -65,6 +66,7 @@ func Load(source string, opts Options) (skil.Artifact, error) {
 	// runs for every source kind (directory, zip/tgz package, single file)
 	// uniformly, since it operates on whatever files were already loaded.
 	nested, loadDiagnostics := VirtualizeNestedContainers(files)
+	loadDiagnostics = append(skipped, loadDiagnostics...)
 	files = append(files, nested...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	h := sha256.New()
@@ -116,17 +118,20 @@ func loadSingle(path string) ([]skil.File, error) {
 	return []skil.File{newFile(filepath.Base(path), data, info.Mode()&0o111 != 0)}, nil
 }
 
-func loadDir(root string, opts Options) ([]skil.File, error) {
+// loadDir loads a skill directory. Symlinks and other non-regular entries are never followed or read; each one is reported as a load
+// diagnostic (they are not part of the tree a package of this directory may contain, and DirectoryTreeDigest refuses them).
+func loadDir(root string, opts Options) ([]skil.File, []skil.Diagnostic, error) {
 	var files []skil.File
+	var skipped []skil.Diagnostic
 	var total int64
 	lowerSeen := map[string]string{}
 	ingestor, err := NewSecureIngestor(root)
 	if err != nil {
-		return nil, fmt.Errorf("secure ingestor init: %w", err)
+		return nil, nil, fmt.Errorf("secure ingestor init: %w", err)
 	}
 	ignorePatterns, err := loadIgnorePatterns(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	patterns := append(append([]string(nil), opts.Exclude...), ignorePatterns...)
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -153,9 +158,13 @@ func loadDir(root string, opts Options) ([]skil.File, error) {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
+			skipped = append(skipped, skil.Diagnostic{Component: "artifact", Level: "warning",
+				Message: fmt.Sprintf("symlink %s was not followed and not scanned; a skill package must not contain symlinks", rel)})
 			return nil
 		}
 		if !info.Mode().IsRegular() {
+			skipped = append(skipped, skil.Diagnostic{Component: "artifact", Level: "warning",
+				Message: fmt.Sprintf("non-regular entry %s (%s) was not read and not scanned", rel, info.Mode().Type())})
 			return nil
 		}
 		if info.Size() > MaxFileSize {
@@ -180,7 +189,7 @@ func loadDir(root string, opts Options) ([]skil.File, error) {
 		files = append(files, newFile(rel, data, statInfo.Mode()&0o111 != 0))
 		return nil
 	})
-	return files, err
+	return files, skipped, err
 }
 
 func loadIgnorePatterns(root string) ([]string, error) {
