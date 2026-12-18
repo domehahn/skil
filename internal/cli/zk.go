@@ -45,7 +45,7 @@ func (a *App) zkProve(ctx context.Context, args []string) int {
 	}
 
 	if commitment.IsProved {
-		fmt.Fprintf(a.Out, "[skil] ZK PROOF GENERATED: Commitment=%s ArtifactDigest=%s\n", commitment.ControlCommit, commitment.ArtifactDigest)
+		fmt.Fprintf(a.Out, "[skil] ZK COMMITMENT GENERATED (unsigned; not a proof and not verifiable): Commitment=%s ArtifactDigest=%s\n", commitment.ControlCommit, commitment.ArtifactDigest)
 		return ExitOK
 	}
 
@@ -61,7 +61,7 @@ func (a *App) zkVerify(args []string) int {
 
 	proofPath := fs.Arg(0)
 	var commitment zkproof.ZKProofCommitment
-	if err := readStructured(proofPath, &commitment, ""); err != nil {
+	if err := readStructured(proofPath, &commitment); err != nil {
 		return a.inputError(err)
 	}
 
@@ -70,6 +70,6 @@ func (a *App) zkVerify(args []string) int {
 		return ExitOK
 	}
 
-	fmt.Fprintf(a.Err, "[skil] ZK PROOF INVALID: Commitment verification failed.\n")
+	fmt.Fprintf(a.Err, "[skil] ZK PROOF NOT VERIFIED: %s\n", zkproof.NotAProofReason)
 	return ExitGateFail
 }

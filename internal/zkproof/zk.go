@@ -50,6 +50,11 @@ func GenerateZKProof(ctx context.Context, skillPath string) (ZKProofCommitment, 
 	}, nil
 }
 
-func VerifyZKProof(commitment ZKProofCommitment) bool {
-	return commitment.Version == 1 && commitment.IsProved && len(commitment.ControlCommit) > 0
+// NotAProofReason explains why VerifyZKProof never succeeds.
+var NotAProofReason = "a ZK commitment is an unsigned hash of finding ids, not a zero-knowledge proof: anyone can write is_proved=true, so it proves nothing and is never verified; verify signed evidence instead (skil evidence verify)"
+
+// VerifyZKProof fails closed for every input. It used to accept any commitment with is_proved=true and a non-empty commitment string, so a
+// hand-written JSON file "verified". No cryptographic proof system backs the commitment, so there is nothing that could be verified.
+func VerifyZKProof(_ ZKProofCommitment) bool {
+	return false
 }
