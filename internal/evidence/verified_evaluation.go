@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"time"
 
 	"github.com/domehahn/skil/internal/signing"
@@ -71,7 +72,11 @@ type VerifiedEvaluationV1 struct {
 	VerifierPolicy      string `json:"verifier_policy_digest"`
 	ModelMode           string `json:"model_mode"`
 	HarnessAdapter      string `json:"harness_adapter"`
-	Counts              struct {
+	// DriverDigest is the record's pinned agent driver digest (sha256:<hex>), "" when the record names no driver. skeval always emits it.
+	DriverDigest string `json:"driver_digest"`
+	// ModelBinding summarizes the per-call provider attestations skeval's verifier checked; absent when the record has none.
+	ModelBinding *VerifiedModelBindingV1 `json:"model_binding,omitempty"`
+	Counts       struct {
 		Required int `json:"required"`
 		Executed int `json:"executed"`
 		Passed   int `json:"passed"`
@@ -87,6 +92,48 @@ type VerifiedEvaluationV1 struct {
 	VerifiedAt          string `json:"verified_at"`
 	ExpiresAt           string `json:"expires_at"`
 	VerifierKeyID       string `json:"verifier_key_id"`
+}
+
+// ModelCallBindingKind is the only model_binding kind: every model call was attested by the ADP provider service.
+const ModelCallBindingKind = "adp-model-call"
+
+// VerifiedModelBindingV1 mirrors skeval's record.VerifiedModelBinding (skgate admission.ModelBinding). Whether the provider configuration and
+// attestation keys are authorized is skgate's policy decision; skil records the binding and refuses one skeval's verifier cannot have produced.
+type VerifiedModelBindingV1 struct {
+	Kind               string   `json:"kind"`
+	Provider           string   `json:"provider"`
+	Host               string   `json:"host"`
+	Project            string   `json:"project"`
+	ModelRef           string   `json:"model_ref"`
+	Model              string   `json:"model"`
+	RegistryDigest     string   `json:"registry_digest"`
+	Calls              int      `json:"calls"`
+	AttestationKeyIDs  []string `json:"attestation_key_ids"`
+	AttestationsDigest string   `json:"attestations_digest"`
+}
+
+var hex64RE = regexp.MustCompile(`^[0-9a-f]{64}$`)
+
+func (b *VerifiedModelBindingV1) validate() error {
+	switch {
+	case b.Kind != ModelCallBindingKind:
+		return fmt.Errorf("model_binding.kind must be %q, it is %q", ModelCallBindingKind, b.Kind)
+	case b.Calls < 0:
+		return errors.New("model_binding.calls must not be negative")
+	case !hex64RE.MatchString(b.RegistryDigest):
+		return errors.New("model_binding.registry_digest must be 64 lowercase hex")
+	case !digestRE.MatchString(b.AttestationsDigest):
+		return errors.New("model_binding.attestations_digest must be sha256:<64 hex>")
+	}
+	for i, id := range b.AttestationKeyIDs {
+		if !digestRE.MatchString(id) {
+			return fmt.Errorf("model_binding.attestation_key_ids[%d] is not a key id sha256:<64 hex>", i)
+		}
+		if i > 0 && b.AttestationKeyIDs[i-1] >= id {
+			return errors.New("model_binding.attestation_key_ids must be sorted and unique")
+		}
+	}
+	return nil
 }
 
 // OpenedVerifiedEvaluation is a Verified Evaluation whose signature, payload type, structure and validity window were checked.
@@ -176,6 +223,17 @@ func OpenVerifiedEvaluation(data []byte, trustedVerifierKeys map[string]string, 
 	if v.AuthorizationID == "" {
 		return nil, errors.New("authorization_id is required")
 	}
+	if v.DriverDigest != "" && !digestRE.MatchString(v.DriverDigest) {
+		return nil, fmt.Errorf("driver_digest %q is not sha256:<64 hex> or empty", v.DriverDigest)
+	}
+	if v.ModelBinding != nil {
+		if v.ModelMode != ProviderModelMode {
+			return nil, errors.New("model_binding is present although model_mode is not provider")
+		}
+		if err := v.ModelBinding.validate(); err != nil {
+			return nil, err
+		}
+	}
 	verifiedAt, e1 := time.Parse(time.RFC3339, v.VerifiedAt)
 	expires, e2 := time.Parse(time.RFC3339, v.ExpiresAt)
 	if e1 != nil || e2 != nil || verifiedAt.After(now.Add(verifiedClockSkew)) || !expires.After(verifiedAt) {
@@ -224,8 +282,16 @@ func (v *VerifiedEvaluationV1) Outcome() string {
 
 // Detail keeps the audit fields of rule 4 in the check detail.
 func (v *VerifiedEvaluationV1) Detail() string {
-	return fmt.Sprintf("record_digest=%s spec_digest=%s authorization_id=%s runner_digest=%s isolation_backend=%s isolation_bridge=%s harness_adapter=%s model_mode=%s required=%d executed=%d passed=%d failed=%d coverage_sufficient=%v",
+	d := fmt.Sprintf("record_digest=%s spec_digest=%s authorization_id=%s runner_digest=%s isolation_backend=%s isolation_bridge=%s harness_adapter=%s model_mode=%s required=%d executed=%d passed=%d failed=%d coverage_sufficient=%v",
 		v.RecordDigest, v.SpecDigest, v.AuthorizationID, v.RunnerDigest, v.IsolationBackend, v.IsolationBridge, v.HarnessAdapter, v.ModelMode, v.Counts.Required, v.Counts.Executed, v.Counts.Passed, v.Counts.Failed, v.CoverageSufficient)
+	// Appended only when present, so the detail of an evaluation without them is unchanged.
+	if v.DriverDigest != "" {
+		d += " driver_digest=" + v.DriverDigest
+	}
+	if b := v.ModelBinding; b != nil {
+		d += fmt.Sprintf(" model_binding=%s/%s/%s calls=%d attestations_digest=%s", b.Provider, b.Host, b.Model, b.Calls, b.AttestationsDigest)
+	}
+	return d
 }
 
 // NativeBridge is the bridge an evaluation of this adapter must name to count as native: the agent-driver bridge for adp-harness, skrun's native
