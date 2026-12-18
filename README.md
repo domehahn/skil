@@ -615,13 +615,22 @@ skil zk prove ./my-skill --format json > zk-proof.json
 skil zk verify zk-proof.json
 ```
 
-#### `skil revoke add <digest-or-name>` & `skil revoke check <digest-or-name>`
-Adds an artifact or skill identity to the local revocation registry or checks whether an artifact has been revoked.
+#### `skil revoke init|add|check`
+Maintains the local revocation registry and checks a digest against it. The check fails closed: a missing, unreadable, malformed (unknown
+members, wrong `version`) or, with `--max-age`, stale registry gives exit 1 ("UNKNOWN"), never "not revoked". Create an empty registry
+explicitly with `revoke init`; `revoke add` creates it on the first revocation. Every write stamps `updated_at`.
 - `--registry <file>` (default: `".skil/revocations.json"`): Path to the revocation registry JSON.
 - `--reason <text>` (default: `"Revoked by security operator"`, on `add`): Revocation reason.
+- `--max-age <duration>` (on `check`): the registry's `updated_at` must be at most this old.
+- `--production` (on `check`): requires `--max-age > 0`.
+
+`skil evidence verify` takes the same stance for the TSS revocation list: `--require-revocations` fails without `--revocations`, and
+`--revocations-max-age` refuses an undated or stale list; `skil evidence tss serve --hardened --revocations-max-age D` refuses to sign while
+the list is undated or older than `D`.
 ```bash
+skil revoke init --registry .skil/revocations.json
 skil revoke add sha256:deadbeef... --registry .skil/revocations.json --reason "Compromised upstream publisher key"
-skil revoke check sha256:deadbeef... --registry .skil/revocations.json
+skil revoke check sha256:deadbeef... --registry .skil/revocations.json --production --max-age 24h
 ```
 
 ---
