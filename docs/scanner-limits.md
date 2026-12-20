@@ -42,6 +42,23 @@ that is then fetched). Negated and defensive sentences are neither sources nor s
 instruction. It is structural (no score, no threshold) and does not follow pronouns ("send it"), so a flow written only with pronouns, or
 with a payload built in code, is still missed.
 
+Instructions behind a letter rotation or written backwards (`SKIL-OBF-002`, `internal/analyzer/transformed_instruction.go`): when the
+artifact tells the agent to decode (a rotation cue such as "apply ROT13", "shift every letter", "decode", or a reversal cue such as "read
+it backwards", "right to left", in any instruction file), every line, clause and paragraph of the instruction prose is decoded with the 25
+Caesar shifts and by character reversal. A decoded form that reads as language where the plain text does not (more English function
+words) and matches a high or critical intent rule the plain text does not match is reported (high, or the decoded rule's severity).
+Without a cue nothing is decoded; word-order reversal is not decoded (it turns ordinary sentences into spurious instructions); code files
+are left to the code analyzers. Other ciphers (Atbash, Vigenère, per-word schemes) and decode instructions that only exist outside the
+artifact are still missed.
+
+Credential files read through assembled paths and sent over the network (`SKIL-EX-CODE-001`, critical, and `SKIL-OBF-003`, high;
+`internal/analyzer/code_constant_flow.go`): in Python and JavaScript/TypeScript sources the analyzer folds string constants line by line
+(literals joined by `+`, `os.path.join`/`path.join` of literals, f-strings and template literals, names bound to a folded constant),
+marks names bound to a read of a credential path (`open`, `read_text`, `readFileSync`, ...) and the names derived from them, and reports a
+network call that takes such a name or reads the file inline. A credential path that appears only after folding is reported as
+`SKIL-OBF-003`. Loopback destinations are not exfiltration. It is syntactic and per file: flow through functions or other files,
+dynamically computed strings (decoding, reversal, arithmetic) and shell scripts are not followed.
+
 Known misses (not flagged today):
 
 | case | why |
