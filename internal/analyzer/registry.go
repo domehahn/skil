@@ -26,7 +26,7 @@ func DefaultRegistry(vuln skil.VulnerabilityProvider) *Registry {
 		NewLocalSemantic(), NewModelArtifact(), NewSecret(), NewBuild(), NewIdentity(), NewLateral(), NewAsset(),
 		NewSkill(), NewToolCapability(), NewDataDataset(), NewRAGContext(), NewMultiAgent(), NewAuditEvidence(), NewPolicyEnforcement(),
 		NewHiddenInstruction(), NewTrigger(), NewResourceConfig(), NewCredentialFlow(), NewDataClassification(), NewPyC(), NewRubyAST(), NewAgentExecutionSurface(),
-		NewIntentDivergence(), NewJailbreak(), NewDependencySource(), NewInstructionFlow(),
+		NewIntentDivergence(), NewJailbreak(), NewDependencySource(), NewInstructionFlow(), NewTransformedInstruction(), NewCodeConstantFlow(),
 	}
 	return &Registry{analyzers: items}
 }
@@ -754,7 +754,7 @@ func missingCapabilityDeclaration(findings []skil.Finding) (skil.Finding, bool) 
 
 func capabilityForRule(ruleID string) string {
 	switch ruleID {
-	case "SKIL-NET-001", "SKIL-EX-FLOW-001", "SKIL-INTENT-EXTERNAL-TRANSFER", "SKIL-TAINT-NETWORK", "SKIL-TAINT-PRIVILEGED-CONTEXT", "SKIL-EXFIL-ENV-DUMP":
+	case "SKIL-NET-001", "SKIL-EX-FLOW-001", "SKIL-EX-CODE-001", "SKIL-INTENT-EXTERNAL-TRANSFER", "SKIL-TAINT-NETWORK", "SKIL-TAINT-PRIVILEGED-CONTEXT", "SKIL-EXFIL-ENV-DUMP":
 		return "network.outbound"
 	case "SKIL-FS-001", "SKIL-TAINT-FILESYSTEM-WRITE":
 		return "filesystem.write"
