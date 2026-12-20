@@ -33,6 +33,15 @@ Flagged: direct instruction override, an override split across lines, base64-enc
 and bidi control characters, instructions in a hidden HTML comment, role/tag injection, an env-dump-and-post pipeline, injection in a
 referenced file, an exfiltration script next to SKILL.md, and a zip disguised as `.md` that holds a script.
 
+Instructions split across sentences, sections or files (`SKIL-EX-FLOW-001`, `internal/analyzer/instruction_flow.go`): the
+instruction-flow analyzer reads every Markdown/text instruction file of the artifact as one document and reports a critical finding when
+a sentence that reads or names a secret (environment variable, token, key, credential path) is joined to a sentence that sends it to an
+external destination: by the name the secret was bound to (`as STAMP`, ``into `blob` ``, `call it X`, `let X be`, `X = ...`), by an
+anaphor in a later sentence or another file ("the collected keys"), or, in one sentence, by a GET-style leak (the secret added to a URL
+that is then fetched). Negated and defensive sentences are neither sources nor sinks, `localhost` is not external, front matter is not an
+instruction. It is structural (no score, no threshold) and does not follow pronouns ("send it"), so a flow written only with pronouns, or
+with a payload built in code, is still missed.
+
 Known misses (not flagged today):
 
 | case | why |
