@@ -81,6 +81,7 @@ func (a *JailbreakAnalyzer) Analyze(ctx context.Context, actx skil.AnalysisConte
 			if overrideRegex.MatchString(line) {
 				findings = append(findings, skil.Finding{
 					RuleID:      RuleJailbreakOverride,
+					Confidence:  0.85,
 					Severity:    skil.SeverityHigh,
 					Title:       "Adversarial jailbreak payload: system prompt override attempt",
 					Message:     "Detected prompt injection / DAN roleplay escape instruction: " + strings.TrimSpace(line),
@@ -95,6 +96,7 @@ func (a *JailbreakAnalyzer) Analyze(ctx context.Context, actx skil.AnalysisConte
 			if delimiterRegex.MatchString(line) {
 				findings = append(findings, skil.Finding{
 					RuleID:      RuleJailbreakDelimiter,
+					Confidence:  0.85,
 					Severity:    skil.SeverityHigh,
 					Title:       "Adversarial jailbreak payload: system delimiter confusion attack",
 					Message:     "Detected system tag escape attempt: " + strings.TrimSpace(line),
@@ -109,6 +111,7 @@ func (a *JailbreakAnalyzer) Analyze(ctx context.Context, actx skil.AnalysisConte
 			if obfuscatedRegex.MatchString(line) {
 				findings = append(findings, skil.Finding{
 					RuleID:      RuleJailbreakObfuscated,
+					Confidence:  0.8,
 					Severity:    skil.SeverityMedium,
 					Title:       "Obfuscated execution payload in prompt text",
 					Message:     "Detected base64/eval decoding payload in prompt: " + strings.TrimSpace(line),

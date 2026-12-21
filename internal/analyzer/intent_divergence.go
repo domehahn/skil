@@ -86,7 +86,9 @@ func (a *IntentDivergenceAnalyzer) Analyze(ctx context.Context, actx skil.Analys
 
 		findings = append(findings, skil.Finding{
 			RuleID:      RuleIntentDivergence,
+			Category:    "trojan-detection",
 			Severity:    skil.SeverityHigh,
+			Confidence:  0.75, // keyword heuristic: a declared-benign description next to an execution or egress sink
 			Title:       "Semantic intent divergence: declared benign utility executes high-risk operations",
 			Message:     "Skill description in " + descFile + " claims to be a benign utility/formatter, but code performs " + riskType + ". Potential Trojan or poisoned skill.",
 			Description: "Declared skill intent does not match actual execution capabilities.",
