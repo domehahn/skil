@@ -40,13 +40,18 @@
         },
         "artifact_type": {
           "type": "string",
-          "enum": ["compiled-skill", "package", "directory", "mcp-server"]
+          "enum": ["compiled-skill", "package", "skill-package", "directory", "mcp-server"]
         },
         "name": {
           "type": "string"
         },
         "version": {
           "type": "string"
+        },
+        "tree_digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$",
+          "description": "Optional signed mapping: digest of the unpacked package in skrun directory-digest framing (docs/EVIDENCE_PIPELINE.md, Tree digest). Covered by evidence_digest and the DSSE signature."
         }
       }
     },
@@ -105,7 +110,7 @@
         "trust_score": { "type": "number", "minimum": 0.0, "maximum": 100.0 },
         "trust_level": {
           "type": "string",
-          "enum": ["UNTRUSTED", "RESTRICTED", "REVIEWED", "TRUSTED", "VERIFIED", "REVOKED"]
+          "enum": ["UNVERIFIED", "UNTRUSTED", "RESTRICTED", "REVIEWED", "TRUSTED", "VERIFIED", "REVOKED"]
         }
       }
     },
@@ -123,6 +128,296 @@
     "evidence_digest": {
       "type": "string",
       "pattern": "^sha256:[a-f0-9]{64}$"
+    },
+    "checks": {
+      "type": "array",
+      "description": "Evidence pipeline: every required check with its real outcome (docs/EVIDENCE_PIPELINE.md). complete is derived from these only.",
+      "items": {
+        "type": "object",
+        "required": ["id", "required", "outcome", "tool", "tool_version"],
+        "properties": {
+          "id": { "type": "string" },
+          "required": { "type": "boolean" },
+          "outcome": { "type": "string", "enum": ["executed", "skipped", "failed"] },
+          "detail": { "type": "string" },
+          "tool": { "type": "string" },
+          "tool_version": { "type": "string" },
+          "result_digest": { "type": "string" }
+        },
+        "additionalProperties": false
+      }
+    },
+    "findings": { "type": "array", "items": { "type": "object" } },
+    "dependencies": { "type": "array", "items": { "type": "object" } },
+    "evaluation": { "type": "object" },
+    "pipeline": { "type": "object" },
+    "skill": {
+      "type": "object",
+      "description": "Signed skill declaration (skil.skill-declaration/v1, WP10). namespace and allowed_roles are operator assertions; license, declared_capabilities and allowed_harnesses are read from the files in declared_in. Covered by the DSSE signature, not by evidence_digest.",
+      "required": [
+        "schema",
+        "license_files",
+        "declared_capabilities",
+        "allowed_harnesses",
+        "allowed_roles",
+        "declared_in"
+      ],
+      "properties": {
+        "schema": {
+          "const": "skil.skill-declaration/v1"
+        },
+        "namespace": {
+          "type": "string"
+        },
+        "license": {
+          "type": "string"
+        },
+        "license_files": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "executable": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "declared_capabilities": {
+          "type": "object",
+          "required": [
+            "contract_present",
+            "network",
+            "scripts",
+            "secrets"
+          ],
+          "properties": {
+            "contract_present": {
+              "type": "boolean"
+            },
+            "network": {
+              "type": "boolean"
+            },
+            "network_hosts": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "scripts": {
+              "type": "boolean"
+            },
+            "commands": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "secrets": {
+              "type": "boolean"
+            },
+            "secret_names": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "tools": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            },
+            "mcp_servers": {
+              "type": [
+                "array",
+                "null"
+              ],
+              "items": {
+                "type": "string"
+              }
+            }
+          },
+          "additionalProperties": false
+        },
+        "allowed_harnesses": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "allowed_roles": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "string"
+          }
+        },
+        "declared_in": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "executable": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "sbom": {
+      "type": "object",
+      "description": "Per-skill bill of materials (skil.skill-bom/v1, WP10): every regular file of the unpacked tree, dependencies, license and the upstream from VERIFIED provenance only. bom_digest = sha256 of the canonical JSON without bom_digest. Covered by the DSSE signature, not by evidence_digest.",
+      "required": [
+        "format",
+        "package_digest",
+        "files",
+        "dependencies",
+        "bom_digest"
+      ],
+      "properties": {
+        "format": {
+          "const": "skil.skill-bom/v1"
+        },
+        "package_digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "tree_digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        },
+        "files": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              },
+              "executable": {
+                "type": "boolean"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "dependencies": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "items": {
+            "type": "object",
+            "required": [
+              "ecosystem",
+              "package"
+            ],
+            "properties": {
+              "ecosystem": {
+                "type": "string"
+              },
+              "package": {
+                "type": "string"
+              },
+              "version": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "license": {
+          "type": "string"
+        },
+        "upstream": {
+          "type": "object",
+          "required": [
+            "repository",
+            "commit"
+          ],
+          "properties": {
+            "repository": {
+              "type": "string"
+            },
+            "commit": {
+              "type": "string"
+            },
+            "builder_id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        },
+        "bom_digest": {
+          "type": "string",
+          "pattern": "^sha256:[a-f0-9]{64}$"
+        }
+      },
+      "additionalProperties": false
     }
   },
   "additionalProperties": false

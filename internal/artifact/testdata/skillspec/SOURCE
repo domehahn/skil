@@ -1,0 +1,6 @@
+skillspec vectors/tree-digest.json, vendored unmodified.
+repository: github.com/domehahn/skillspec
+commit:     6713047 (feat(contracts): normative tree digest, shared vectors, payload-type registry, lockfile tree_digest, receipt v2, security event)
+sha256:     b6a0ff827805c4dcb8f6cfec53a2b9c9c2ceed95d1ae77a1a3802b4e893e21b3
+spec:       docs/tree-digest.md (spec_version 1)
+Do not edit. Re-vendor from skillspec and update the commit and sha256 above (the test pins the sha256).

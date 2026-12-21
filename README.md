@@ -548,10 +548,11 @@ Scans an artifact, attaches optional behavioral evaluation results, and emits a 
 - Accepts all **[Shared Analysis Flags](#4-shared-analysis-flags-reference)**.
 - `--signing-key <key.pem>` (default: `""`): Ed25519 private key PEM file.
 - `--key-id <id>` (default: public-key fingerprint): Signer key ID.
-- `--signer <file|pkcs11|yubikey|hsm>` (default: `"file"`): Signing provider backend.
-- `--slot <int>` (default: `0`): Hardware token slot index when using hardware signers.
+- `--signer <file>` (default: `"file"`): Signing provider. `pkcs11`, `yubikey` and `hsm` are **refused** (exit 2): skil has no hardware signer. Earlier versions wrote a placeholder string as the "signature"; that path is gone. Use the Trusted Signing Service (Transit custody) for keys that must not live in a file.
+- `--slot <int>`: removed in effect (accepted for compatibility, ignored; any hardware `--signer` is refused).
 - `--eval-result <file>` (default: `""`): Attach a behavioral `EvalResult` JSON/YAML verified against the same artifact digest.
-- `--session-bound` (default: `false`): Bind prompt context, model parameters, and session memory digest into the attestation.
+- `--session-bound` (default: `false`): Bind the agent session given by `--session-context` into the attestation (a `session_bound_digest` evidence record).
+- `--session-context <file>`: JSON `{"system_prompt", "temperature", "seed", "session_memory"}` of the real session; required with `--session-bound` (strictly decoded, `system_prompt` non-empty). skil never binds placeholder values.
 - `--output <file>` (default: stdout): Output file path.
 ```bash
 skil attest my-skill.tgz --full --eval-result eval-result.json --signing-key signing-key.pem --output attestation.json
@@ -606,7 +607,7 @@ skil receipt verify skrun-receipt.json --subject sha256:e3b0c44... --require-nat
 ```
 
 #### `skil zk prove <skill>` & `skil zk verify <proof.json>`
-Generates and verifies zero-knowledge compliance commitments proving a skill passed security controls without disclosing proprietary skill source code.
+`zk prove` emits an **unsigned** commitment (a sha256 over the finding ids and severities). It is not a zero-knowledge proof: no proof system backs it and anyone can write `is_proved: true`. `zk verify` therefore never succeeds (exit 1, "NOT VERIFIED"); verify signed evidence with `skil evidence verify` instead.
 - `skil zk prove <skill> [--format terminal|json]`
 - `skil zk verify <proof.json>`
 ```bash
@@ -614,13 +615,22 @@ skil zk prove ./my-skill --format json > zk-proof.json
 skil zk verify zk-proof.json
 ```
 
-#### `skil revoke add <digest-or-name>` & `skil revoke check <digest-or-name>`
-Adds an artifact or skill identity to the local revocation registry or checks whether an artifact has been revoked.
+#### `skil revoke init|add|check`
+Maintains the local revocation registry and checks a digest against it. The check fails closed: a missing, unreadable, malformed (unknown
+members, wrong `version`) or, with `--max-age`, stale registry gives exit 1 ("UNKNOWN"), never "not revoked". Create an empty registry
+explicitly with `revoke init`; `revoke add` creates it on the first revocation. Every write stamps `updated_at`.
 - `--registry <file>` (default: `".skil/revocations.json"`): Path to the revocation registry JSON.
 - `--reason <text>` (default: `"Revoked by security operator"`, on `add`): Revocation reason.
+- `--max-age <duration>` (on `check`): the registry's `updated_at` must be at most this old.
+- `--production` (on `check`): requires `--max-age > 0`.
+
+`skil evidence verify` takes the same stance for the TSS revocation list: `--require-revocations` fails without `--revocations`, and
+`--revocations-max-age` refuses an undated or stale list; `skil evidence tss serve --hardened --revocations-max-age D` refuses to sign while
+the list is undated or older than `D`.
 ```bash
+skil revoke init --registry .skil/revocations.json
 skil revoke add sha256:deadbeef... --registry .skil/revocations.json --reason "Compromised upstream publisher key"
-skil revoke check sha256:deadbeef... --registry .skil/revocations.json
+skil revoke check sha256:deadbeef... --registry .skil/revocations.json --production --max-age 24h
 ```
 
 ---

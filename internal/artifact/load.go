@@ -1,9 +1,6 @@
 package artifact
 
 import (
-	"archive/tar"
-	"archive/zip"
-	"compress/gzip"
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
@@ -45,9 +42,10 @@ func Load(source string, opts Options) (skil.Artifact, error) {
 		return skil.Artifact{}, errors.New("top-level symlink sources are not allowed")
 	}
 	var files []skil.File
+	var skipped []skil.Diagnostic
 	switch {
 	case info.IsDir():
-		files, err = loadDir(source, opts)
+		files, skipped, err = loadDir(source, opts)
 	case strings.HasSuffix(strings.ToLower(source), ".zip"):
 		files, err = loadZIP(source)
 	case strings.HasSuffix(strings.ToLower(source), ".tgz") || strings.HasSuffix(strings.ToLower(source), ".tar.gz"):
@@ -57,11 +55,6 @@ func Load(source string, opts Options) (skil.Artifact, error) {
 	}
 	if err != nil {
 		return skil.Artifact{}, err
-	}
-	if !info.IsDir() && (strings.HasSuffix(strings.ToLower(source), ".zip") ||
-		strings.HasSuffix(strings.ToLower(source), ".tgz") ||
-		strings.HasSuffix(strings.ToLower(source), ".tar.gz")) {
-		files = normalizeArchiveRoot(files)
 	}
 	if len(files) == 0 {
 		return skil.Artifact{}, errors.New("source contains no scannable regular files")
@@ -73,6 +66,7 @@ func Load(source string, opts Options) (skil.Artifact, error) {
 	// runs for every source kind (directory, zip/tgz package, single file)
 	// uniformly, since it operates on whatever files were already loaded.
 	nested, loadDiagnostics := VirtualizeNestedContainers(files)
+	loadDiagnostics = append(skipped, loadDiagnostics...)
 	files = append(files, nested...)
 	sort.Slice(files, func(i, j int) bool { return files[i].Path < files[j].Path })
 	h := sha256.New()
@@ -94,40 +88,6 @@ func Load(source string, opts Options) (skil.Artifact, error) {
 		Name: name, Source: source, Digest: hex.EncodeToString(h.Sum(nil)), PackageDigest: packageDigest,
 		Files: files, Timestamp: time.Now().UTC(), LoadDiagnostics: loadDiagnostics,
 	}, nil
-}
-
-// normalizeArchiveRoot removes the conventional packaging directory only
-// when it is unambiguous and contains the skill entrypoint at its root.
-func normalizeArchiveRoot(files []skil.File) []skil.File {
-	if len(files) == 0 {
-		return files
-	}
-	prefix := ""
-	hasEntrypoint := false
-	for _, file := range files {
-		slash := strings.IndexByte(file.Path, '/')
-		if slash <= 0 {
-			return files
-		}
-		current := file.Path[:slash]
-		if prefix == "" {
-			prefix = current
-		} else if current != prefix {
-			return files
-		}
-		if file.Path == prefix+"/SKILL.md" {
-			hasEntrypoint = true
-		}
-	}
-	if !hasEntrypoint {
-		return files
-	}
-	normalized := make([]skil.File, len(files))
-	for index, file := range files {
-		file.Path = strings.TrimPrefix(file.Path, prefix+"/")
-		normalized[index] = file
-	}
-	return normalized
 }
 
 func fileDigest(path string) (string, error) {
@@ -158,17 +118,20 @@ func loadSingle(path string) ([]skil.File, error) {
 	return []skil.File{newFile(filepath.Base(path), data, info.Mode()&0o111 != 0)}, nil
 }
 
-func loadDir(root string, opts Options) ([]skil.File, error) {
+// loadDir loads a skill directory. Symlinks and other non-regular entries are never followed or read; each one is reported as a load
+// diagnostic (they are not part of the tree a package of this directory may contain, and DirectoryTreeDigest refuses them).
+func loadDir(root string, opts Options) ([]skil.File, []skil.Diagnostic, error) {
 	var files []skil.File
+	var skipped []skil.Diagnostic
 	var total int64
 	lowerSeen := map[string]string{}
 	ingestor, err := NewSecureIngestor(root)
 	if err != nil {
-		return nil, fmt.Errorf("secure ingestor init: %w", err)
+		return nil, nil, fmt.Errorf("secure ingestor init: %w", err)
 	}
 	ignorePatterns, err := loadIgnorePatterns(root)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	patterns := append(append([]string(nil), opts.Exclude...), ignorePatterns...)
 	err = filepath.WalkDir(root, func(path string, entry fs.DirEntry, walkErr error) error {
@@ -195,9 +158,13 @@ func loadDir(root string, opts Options) ([]skil.File, error) {
 			return err
 		}
 		if info.Mode()&os.ModeSymlink != 0 {
+			skipped = append(skipped, skil.Diagnostic{Component: "artifact", Level: "warning",
+				Message: fmt.Sprintf("symlink %s was not followed and not scanned; a skill package must not contain symlinks", rel)})
 			return nil
 		}
 		if !info.Mode().IsRegular() {
+			skipped = append(skipped, skil.Diagnostic{Component: "artifact", Level: "warning",
+				Message: fmt.Sprintf("non-regular entry %s (%s) was not read and not scanned", rel, info.Mode().Type())})
 			return nil
 		}
 		if info.Size() > MaxFileSize {
@@ -222,7 +189,7 @@ func loadDir(root string, opts Options) ([]skil.File, error) {
 		files = append(files, newFile(rel, data, statInfo.Mode()&0o111 != 0))
 		return nil
 	})
-	return files, err
+	return files, skipped, err
 }
 
 func loadIgnorePatterns(root string) ([]string, error) {
@@ -264,117 +231,21 @@ func loadIgnorePatterns(root string) ([]string, error) {
 	return patterns, nil
 }
 
-func loadZIP(path string) ([]skil.File, error) {
-	info, err := os.Stat(path)
-	if err != nil {
-		return nil, err
-	}
-	if info.Size() > MaxArchiveRaw {
-		return nil, errors.New("archive exceeds compressed size limit")
-	}
-	zr, err := zip.OpenReader(path)
-	if err != nil {
-		return nil, fmt.Errorf("invalid zip: %w", err)
-	}
-	defer zr.Close()
-	if len(zr.File) > MaxFiles {
-		return nil, errors.New("archive file count limit exceeded")
-	}
-	var files []skil.File
-	var total uint64
-	seen := map[string]bool{}
-	for _, entry := range zr.File {
-		if entry.FileInfo().IsDir() {
-			continue
-		}
-		if entry.Mode()&os.ModeSymlink != 0 {
-			return nil, fmt.Errorf("archive symlink rejected: %s", entry.Name)
-		}
-		name, err := safeArchivePath(entry.Name)
-		if err != nil {
-			return nil, err
-		}
-		if seen[strings.ToLower(name)] {
-			return nil, fmt.Errorf("duplicate or case-colliding archive path: %s", name)
-		}
-		seen[strings.ToLower(name)] = true
-		if entry.UncompressedSize64 > MaxFileSize {
-			return nil, fmt.Errorf("archive member too large: %s", name)
-		}
-		total += entry.UncompressedSize64
-		if total > MaxTotalSize {
-			return nil, errors.New("archive decompressed size limit exceeded")
-		}
-		rc, err := entry.Open()
-		if err != nil {
-			return nil, err
-		}
-		data, readErr := io.ReadAll(io.LimitReader(rc, MaxFileSize+1))
-		_ = rc.Close()
-		if readErr != nil || len(data) > MaxFileSize {
-			return nil, fmt.Errorf("read archive member %s failed", name)
-		}
-		files = append(files, newFile(name, data, entry.Mode()&0o111 != 0))
-	}
-	return files, nil
-}
+// loadZIP and loadTGZ read a package through the same conforming reader as the tree digest (skillspec docs/tree-digest.md, treedigest.go), so
+// the files skil scans are exactly the tree that is digested, signed and executed: every input the tree digest refuses is refused here too,
+// and the single packaging directory is already removed.
+func loadZIP(path string) ([]skil.File, error) { return loadArchive(path) }
 
-func loadTGZ(path string) ([]skil.File, error) {
-	info, err := os.Stat(path)
+func loadTGZ(path string) ([]skil.File, error) { return loadArchive(path) }
+
+func loadArchive(path string) ([]skil.File, error) {
+	raw, err := archiveTree(path, DefaultLimits())
 	if err != nil {
 		return nil, err
 	}
-	if info.Size() > MaxArchiveRaw {
-		return nil, errors.New("archive exceeds compressed size limit")
-	}
-	f, err := os.Open(path)
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	gz, err := gzip.NewReader(f)
-	if err != nil {
-		return nil, fmt.Errorf("invalid gzip: %w", err)
-	}
-	defer gz.Close()
-	tr := tar.NewReader(gz)
-	var files []skil.File
-	var total int64
-	seen := map[string]bool{}
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			break
-		}
-		if err != nil {
-			return nil, fmt.Errorf("invalid tar: %w", err)
-		}
-		if h.Typeflag == tar.TypeDir {
-			continue
-		}
-		if h.Typeflag != tar.TypeReg && h.Typeflag != 0 {
-			return nil, fmt.Errorf("non-regular archive member rejected: %s", h.Name)
-		}
-		name, err := safeArchivePath(h.Name)
-		if err != nil {
-			return nil, err
-		}
-		if seen[strings.ToLower(name)] {
-			return nil, fmt.Errorf("duplicate or case-colliding archive path: %s", name)
-		}
-		seen[strings.ToLower(name)] = true
-		if h.Size < 0 || h.Size > MaxFileSize {
-			return nil, fmt.Errorf("archive member too large: %s", name)
-		}
-		total += h.Size
-		if total > MaxTotalSize || len(files) >= MaxFiles {
-			return nil, errors.New("archive resource limit exceeded")
-		}
-		data, err := io.ReadAll(io.LimitReader(tr, MaxFileSize+1))
-		if err != nil || len(data) > MaxFileSize {
-			return nil, fmt.Errorf("read archive member %s failed", name)
-		}
-		files = append(files, newFile(name, data, h.FileInfo().Mode()&0o111 != 0))
+	files := make([]skil.File, 0, len(raw))
+	for _, f := range raw {
+		files = append(files, newFile(f.Path, f.Data, f.Executable))
 	}
 	return files, nil
 }

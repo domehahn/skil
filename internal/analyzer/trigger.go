@@ -193,6 +193,7 @@ func (a *Trigger) Analyze(_ context.Context, ac skil.AnalysisContext) ([]skil.Fi
 							Title:       a.nilPatternRule.Title,
 							Category:    a.nilPatternRule.Category,
 							Severity:    a.nilPatternRule.Severity,
+							Confidence:  1, // a digest comparison, not a heuristic
 							Description: a.nilPatternRule.Description,
 							Location:    skil.Location{File: file.Path, StartLine: 1, EndLine: 1},
 							Evidence: map[string]interface{}{

@@ -74,6 +74,7 @@ func (a *App) lifecycleCommands() map[string]commandHandler {
 		"admission":  func(ctx context.Context, args []string) int { return a.admission(ctx, args) },
 		"provenance": func(_ context.Context, args []string) int { return a.provenance(args) },
 		"key":        func(_ context.Context, args []string) int { return a.key(args) },
+		"keygen":     func(_ context.Context, args []string) int { return a.keygen(args) },
 		"package":    func(_ context.Context, args []string) int { return a.packageBuild(args) },
 		"install":    func(ctx context.Context, args []string) int { return a.install(ctx, args) },
 		"update":     func(ctx context.Context, args []string) int { return a.update(ctx, args) },

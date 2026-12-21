@@ -17,11 +17,11 @@ test:
 
 test-linux-isolation:
 	docker run --rm --privileged -v "$$(pwd):/src:ro" -w /src \
-		-e SKIL_REQUIRE_NATIVE_ISOLATION=1 golang:1.24-bookworm \
+		-e SKIL_REQUIRE_NATIVE_ISOLATION=1 golang:1.25-bookworm \
 		bash -c 'apt-get update -qq && apt-get install -y -qq bubblewrap util-linux >/dev/null && go test ./internal/eval -run TestNativeIsolationExecutesAdapterWhenAvailable -v'
 
 test-linux-assurance:
-	docker run --rm --privileged -v "$$(pwd):/src:ro" -w /src golang:1.24-bookworm \
+	docker run --rm --privileged -v "$$(pwd):/src:ro" -w /src golang:1.25-bookworm \
 		bash -c 'apt-get update -qq && apt-get install -y -qq bubblewrap util-linux >/dev/null && \
 		go build -trimpath -o /tmp/skil ./cmd/skil && \
 		go build -trimpath -o /tmp/skil-assurance-adapter ./internal/evaltestadapter/cmd && \

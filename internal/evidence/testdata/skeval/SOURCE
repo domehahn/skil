@@ -1,0 +1,4 @@
+Produced by skeval's own code (github.com/domehahn/skeval pkg/record.SignVerified, canon.Canonical) at skeval origin/main b95dd7b,
+with a deterministic TEST-ONLY verifier key (ed25519 seed = sha256("skil WP10 test-only evaluation-verifier key (skeval-shaped fixture)")).
+They are what a current skeval verifier emits: driver_digest is always present (not omitempty), model_binding when the record has attested
+model calls. Valid 2026-12-01T10:00:00Z .. 12:00:00Z; tests open them at 11:00:00Z.

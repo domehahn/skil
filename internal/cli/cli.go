@@ -2,7 +2,6 @@ package cli
 
 import (
 	"context"
-	"crypto/ed25519"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -224,6 +223,8 @@ Usage:
   skil uninstall <name> --destination dir [--lock agent-skills.lock]
   skil lock verify <skill.tgz> --lock agent-skills.lock
   skil evidence sign <skill> --sarif report.sarif --signing-key key.pem --output evidence.json
+  skil evidence build|sign|emit|verify|tss  (signed SecurityEvidenceV1 pipeline; see docs/EVIDENCE_PIPELINE.md)
+  skil keygen --output key.pem  (development/test only)
   skil policy init --output .skil/policy.yaml
   skil policy check <skill> --policy file [--eval-result file] [--package-signature file] [--attestation file] [--provenance file] [analysis flags]
   skil baseline create <skill> [--output file] [--approved-by name] [--reason text]
@@ -733,9 +734,10 @@ func (a *App) attest(ctx context.Context, args []string) int {
 	signingKey := fs.String("signing-key", "", "PKCS#8 PEM Ed25519 private key")
 	keyID := fs.String("key-id", "", "trusted signing key identifier (defaults to public-key fingerprint)")
 	evalResultPath := fs.String("eval-result", "", "behavioral/containment evaluation result JSON or YAML")
-	signer := fs.String("signer", "file", "signing provider: file, pkcs11, yubikey, or hsm")
-	slot := fs.Int("slot", 0, "hardware token slot index (when using hardware signers)")
-	sessionBound := fs.Bool("session-bound", false, "bind prompt context, model parameters, and session memory digest")
+	signer := fs.String("signer", "file", "signing provider: file (the only one; pkcs11, yubikey and hsm are refused because skil has no hardware signer)")
+	_ = fs.Int("slot", 0, "REMOVED: hardware signers are not implemented; any --signer other than file is refused")
+	sessionBound := fs.Bool("session-bound", false, "bind the agent session given by --session-context (system prompt, model parameters, session memory digest)")
+	sessionContext := fs.String("session-context", "", "JSON {system_prompt, temperature, seed, session_memory} of the session to bind (required with --session-bound)")
 	analysis := bindAnalysisFlags(fs)
 	if code := parse(fs, args, 1); code != ExitOK {
 		return code
@@ -746,18 +748,30 @@ func (a *App) attest(ctx context.Context, args []string) int {
 		}
 		return ExitOK
 	}
+	// Fail closed before any work: there is no hardware signer, and no session binding without a real session context.
+	if *signer != "file" && *signer != "" {
+		return a.inputError(fmt.Errorf("--signer %q: %w", *signer, signing.ErrHardwareSignerUnavailable))
+	}
+	var session *signing.SessionContextOptions
+	switch {
+	case *sessionBound && *sessionContext == "":
+		return a.inputError(errors.New("--session-bound requires --session-context FILE with the real session (system_prompt, temperature, seed, session_memory); skil never binds placeholder values"))
+	case !*sessionBound && *sessionContext != "":
+		return a.inputError(errors.New("--session-context only makes sense with --session-bound"))
+	case *sessionBound:
+		opts, err := signing.LoadSessionContext(*sessionContext)
+		if err != nil {
+			return a.inputError(err)
+		}
+		session = &opts
+	}
 	scan, _, err := a.performScanConfigured(ctx, fs.Arg(0), "", analysis)
 	if err != nil {
 		return a.inputError(err)
 	}
 	attestation := evidence.Create(scan)
-	if *sessionBound {
-		signing.BindSessionDigest(&attestation, signing.SessionContextOptions{
-			SystemPrompt:  "Canonical Agent System Prompt",
-			Temperature:   0.2,
-			Seed:          42,
-			SessionMemory: "Session State Memory Digest",
-		})
+	if session != nil && signing.BindSessionDigest(&attestation, *session) == "" {
+		return a.inputError(errors.New("session context could not be bound"))
 	}
 	if *evalResultPath != "" {
 		var evalResult skil.EvalResult
@@ -768,24 +782,7 @@ func (a *App) attest(ctx context.Context, args []string) int {
 			return a.inputError(err)
 		}
 	}
-	if *signer != "file" && *signer != "" {
-		var privateKey ed25519.PrivateKey
-		if *signingKey != "" {
-			var err error
-			privateKey, err = signing.LoadPrivateKey(*signingKey)
-			if err != nil {
-				return a.inputError(err)
-			}
-		}
-		opts := signing.HardwareSignerOptions{
-			Provider: *signer,
-			Slot:     *slot,
-			KeyID:    *keyID,
-		}
-		if err := signing.SignAttestationHardware(&attestation, opts, privateKey); err != nil {
-			return a.internalError(err)
-		}
-	} else if *signingKey != "" {
+	if *signingKey != "" {
 		privateKey, err := signing.LoadPrivateKey(*signingKey)
 		if err != nil {
 			return a.inputError(err)
@@ -1231,8 +1228,11 @@ func splitNonEmpty(value string) []string {
 }
 
 func (a *App) evidence(args []string) int {
+	if code, handled := a.evidenceRouter(args); handled {
+		return code
+	}
 	if len(args) == 0 || args[0] != "sign" {
-		fmt.Fprintln(a.Err, "usage: skil evidence sign <skill> --sarif report.sarif --signing-key key.pem --output evidence.json")
+		fmt.Fprintln(a.Err, evidenceUsage)
 		return ExitInput
 	}
 	fs := newFlags("evidence sign", a.Err)

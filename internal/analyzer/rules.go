@@ -29,6 +29,9 @@ func BuiltinRules() []skil.Rule {
 	out = append(out, NewDependencySource().Rules()...)
 	out = append(out, NewRAGContext().Rules()...)
 	out = append(out, NewSkill().Rules()...)
+	out = append(out, NewInstructionFlow().Rules()...)
+	out = append(out, NewTransformedInstruction().Rules()...)
+	out = append(out, NewCodeConstantFlow().Rules()...)
 	out = append(out, nativeSupplementalRules()...)
 	byID := make(map[string]skil.Rule, len(out))
 	for _, rule := range out {
@@ -181,6 +184,15 @@ func NativeControlImplementations() map[string]ControlImplementation {
 	}
 	for _, rule := range NewAgentExecutionSurface().Rules() {
 		out[rule.ID] = ControlImplementation{Engine: "builtin.agent-execution-surface"}
+	}
+	for _, rule := range NewInstructionFlow().Rules() {
+		out[rule.ID] = ControlImplementation{Engine: "builtin.instruction-flow"}
+	}
+	for _, rule := range NewTransformedInstruction().Rules() {
+		out[rule.ID] = ControlImplementation{Engine: "builtin.transformed-instruction"}
+	}
+	for _, rule := range NewCodeConstantFlow().Rules() {
+		out[rule.ID] = ControlImplementation{Engine: "builtin.code-constant-flow"}
 	}
 	for _, rule := range NewIntentDivergence().Rules() {
 		out[rule.ID] = ControlImplementation{Engine: "builtin.intent-divergence"}

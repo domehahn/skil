@@ -26,7 +26,7 @@ func DefaultRegistry(vuln skil.VulnerabilityProvider) *Registry {
 		NewLocalSemantic(), NewModelArtifact(), NewSecret(), NewBuild(), NewIdentity(), NewLateral(), NewAsset(),
 		NewSkill(), NewToolCapability(), NewDataDataset(), NewRAGContext(), NewMultiAgent(), NewAuditEvidence(), NewPolicyEnforcement(),
 		NewHiddenInstruction(), NewTrigger(), NewResourceConfig(), NewCredentialFlow(), NewDataClassification(), NewPyC(), NewRubyAST(), NewAgentExecutionSurface(),
-		NewIntentDivergence(), NewJailbreak(), NewDependencySource(),
+		NewIntentDivergence(), NewJailbreak(), NewDependencySource(), NewInstructionFlow(), NewTransformedInstruction(), NewCodeConstantFlow(),
 	}
 	return &Registry{analyzers: items}
 }
@@ -268,9 +268,12 @@ func (r *Registry) Scan(ctx context.Context, ac skil.AnalysisContext) (skil.Scan
 			result.Assurance = assurance.AssessScan(result)
 			return result, fmt.Errorf("%s analyzer: %w", meta.ID, err)
 		}
-		for _, finding := range findings {
-			if strings.HasPrefix(finding.RuleID, "SKIL-") && !nativeRuleKnown(nativeRules, finding.RuleID) {
-				return result, fmt.Errorf("%s analyzer emitted unpublished native rule %q", meta.ID, finding.RuleID)
+		for index := range findings {
+			if strings.HasPrefix(findings[index].RuleID, "SKIL-") && !nativeRuleKnown(nativeRules, findings[index].RuleID) {
+				return result, fmt.Errorf("%s analyzer emitted unpublished native rule %q", meta.ID, findings[index].RuleID)
+			}
+			if err := completeNativeFinding(a, &findings[index]); err != nil {
+				return result, fmt.Errorf("%s analyzer: %w", meta.ID, err)
 			}
 		}
 		result.Findings = append(result.Findings, findings...)
@@ -429,6 +432,10 @@ func analyzeDerivedViews(ctx context.Context, analyzer skil.Analyzer, ac skil.An
 		}
 		for _, finding := range findings {
 			if finding.Location.File != original.Path || strings.HasPrefix(finding.RuleID, "SKIL-") && !nativeRuleKnown(nativeRules, finding.RuleID) {
+				continue
+			}
+			if err := completeNativeFinding(analyzer, &finding); err != nil {
+				degradeDerived(result, fmt.Sprintf("%s: %s: %v", original.Path, meta.ID, err))
 				continue
 			}
 			annotated, ok := annotateDerivedFinding(finding, original, view)
@@ -754,7 +761,7 @@ func missingCapabilityDeclaration(findings []skil.Finding) (skil.Finding, bool) 
 
 func capabilityForRule(ruleID string) string {
 	switch ruleID {
-	case "SKIL-NET-001", "SKIL-INTENT-EXTERNAL-TRANSFER", "SKIL-TAINT-NETWORK", "SKIL-TAINT-PRIVILEGED-CONTEXT", "SKIL-EXFIL-ENV-DUMP":
+	case "SKIL-NET-001", "SKIL-EX-FLOW-001", "SKIL-EX-CODE-001", "SKIL-INTENT-EXTERNAL-TRANSFER", "SKIL-TAINT-NETWORK", "SKIL-TAINT-PRIVILEGED-CONTEXT", "SKIL-EXFIL-ENV-DUMP":
 		return "network.outbound"
 	case "SKIL-FS-001", "SKIL-TAINT-FILESYSTEM-WRITE":
 		return "filesystem.write"
@@ -843,6 +850,35 @@ func nativeRuleIDs() []string {
 		out = append(out, rule.ID)
 	}
 	return out
+}
+
+// completeNativeFinding makes every native finding carry what consumers of the report rely on: a category (taken from the rule the
+// analyzer publishes when the analyzer left it empty), a stable ID derived from the fingerprint, and a confidence in (0, 1]. A native
+// finding without a confidence is refused rather than defaulted: the number has to come from the analyzer that made the judgement.
+func completeNativeFinding(analyzer skil.Analyzer, finding *skil.Finding) error {
+	if !strings.HasPrefix(finding.RuleID, "SKIL-") {
+		return nil
+	}
+	if finding.Category == "" {
+		if source, ok := analyzer.(interface{ Rules() []skil.Rule }); ok {
+			for _, rule := range source.Rules() {
+				if rule.ID == finding.RuleID {
+					finding.Category = rule.Category
+					break
+				}
+			}
+		}
+	}
+	if finding.Category == "" {
+		return fmt.Errorf("native finding %s has no category", finding.RuleID)
+	}
+	if !(finding.Confidence > 0 && finding.Confidence <= 1) {
+		return fmt.Errorf("native finding %s has confidence %v outside (0, 1]", finding.RuleID, finding.Confidence)
+	}
+	if finding.ID == "" && len(finding.Fingerprint) >= 12 {
+		finding.ID = "F-" + strings.ToUpper(finding.Fingerprint[:12])
+	}
+	return nil
 }
 
 func nativeRuleKnown(rules []string, id string) bool {

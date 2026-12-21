@@ -93,6 +93,7 @@ func (a *RAGContext) AnalyzeCapabilities(_ context.Context, ac skil.AnalysisCont
 			if ragBoundaryRegex.MatchString(line) {
 				findings = append(findings, skil.Finding{
 					RuleID:      RuleRAGBoundaryConfusion,
+					Confidence:  0.8,
 					Severity:    skil.SeverityHigh,
 					Title:       "Instruction/data boundary confusion in RAG prompt template",
 					Message:     "Detected unconfined RAG context injection in prompt: " + strings.TrimSpace(line),
@@ -106,6 +107,7 @@ func (a *RAGContext) AnalyzeCapabilities(_ context.Context, ac skil.AnalysisCont
 			if ragExecFlowRegex.MatchString(line) {
 				findings = append(findings, skil.Finding{
 					RuleID:      RuleRAGRetrievalExecFlow,
+					Confidence:  0.8,
 					Severity:    skil.SeverityHigh,
 					Title:       "Direct retrieval-to-command execution flow in RAG pipeline",
 					Message:     "Detected retrieved RAG text passed to execution sink: " + strings.TrimSpace(line),
@@ -120,6 +122,7 @@ func (a *RAGContext) AnalyzeCapabilities(_ context.Context, ac skil.AnalysisCont
 				observations = appendRAGObservation(observations, "vectorstore.write", line, f.Path, lineNumber)
 				findings = append(findings, skil.Finding{
 					RuleID:      RuleRAGProvenanceMissing,
+					Confidence:  0.8,
 					Severity:    skil.SeverityMedium,
 					Title:       "Untrusted writable RAG knowledge base without provenance",
 					Message:     "Detected vectorstore/memory write operation: " + strings.TrimSpace(line),

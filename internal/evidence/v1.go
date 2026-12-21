@@ -26,6 +26,10 @@ type SubjectV1 struct {
 	ArtifactType string `json:"artifact_type" yaml:"artifact_type"`
 	Name         string `json:"name,omitempty" yaml:"name,omitempty"`
 	Version      string `json:"version,omitempty" yaml:"version,omitempty"`
+	// TreeDigest is the signed mapping from the package archive (Digest) to the UNPACKED tree skrun executes: the digest of the unpacked
+	// package in skrun directory-digest framing (artifact.TreeDigest). Optional; covered by evidence_digest and the DSSE signature when
+	// present, so only an evidence-provider key can attest it. See docs/EVIDENCE_PIPELINE.md, "Tree digest".
+	TreeDigest string `json:"tree_digest,omitempty" yaml:"tree_digest,omitempty"`
 }
 
 type ScanSummaryV1 struct {
@@ -68,6 +72,18 @@ type SecurityEvidenceV1 struct {
 	IssuedAt        time.Time             `json:"issued_at" yaml:"issued_at"`
 	ExpiresAt       time.Time             `json:"expires_at,omitempty" yaml:"expires_at,omitempty"`
 	EvidenceDigest  string                `json:"evidence_digest" yaml:"evidence_digest"`
+
+	// Pipeline members (see pipeline.go). Optional for the legacy constructor; not part of
+	// ComputeEvidenceDigest (kept stable for skgate/SkillForge) but covered by the DSSE signature.
+	Checks       []CheckV1      `json:"checks,omitempty" yaml:"checks,omitempty"`
+	Findings     []FindingV1    `json:"findings,omitempty" yaml:"findings,omitempty"`
+	Dependencies []DependencyV1 `json:"dependencies,omitempty" yaml:"dependencies,omitempty"`
+	Evaluation   *EvaluationV1  `json:"evaluation,omitempty" yaml:"evaluation,omitempty"`
+	Pipeline     *PipelineV1    `json:"pipeline,omitempty" yaml:"pipeline,omitempty"`
+	// Evidence completeness members (declaration.go): the signed skill declaration (namespace, license, declared capabilities, allowed
+	// harnesses and roles) and the per-skill BOM. Optional, versioned by their own schema/format strings, not part of ComputeEvidenceDigest.
+	Skill *SkillDeclarationV1 `json:"skill,omitempty" yaml:"skill,omitempty"`
+	SBOM  *SkillBOMV1         `json:"sbom,omitempty" yaml:"sbom,omitempty"`
 }
 
 // SignedEvidenceV1 wraps SecurityEvidenceV1 in a DSSE envelope.
