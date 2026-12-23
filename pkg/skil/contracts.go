@@ -30,7 +30,10 @@ type ReviewedDependency struct {
 }
 
 type SkillIdentity struct {
-	Name        string `json:"name" yaml:"name"`
+	Name string `json:"name" yaml:"name"`
+	// Namespace is the registry namespace the skill declares in a universal (skillspec) manifest; empty when it declares none (the registry
+	// default). Native skil contracts carry no namespace.
+	Namespace   string `json:"namespace,omitempty" yaml:"-"`
 	Version     string `json:"version,omitempty" yaml:"version,omitempty"`
 	Description string `json:"description" yaml:"description"`
 }

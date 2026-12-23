@@ -110,6 +110,11 @@ func DeriveDeclaration(in DeclarationInputs) (*SkillDeclarationV1, error) {
 	if in.Namespace != "" && !namespaceRE.MatchString(in.Namespace) {
 		return nil, fmt.Errorf("namespace %q is not a valid registry namespace", in.Namespace)
 	}
+	// A namespace the skill's own manifest declares (skillspec `namespace`) and the namespace the operator asserts must agree: evidence for one
+	// namespace never describes a package that declares another.
+	if c := in.Contract; c != nil && c.Skill.Namespace != "" && in.Namespace != "" && c.Skill.Namespace != in.Namespace {
+		return nil, fmt.Errorf("namespace %q asserted by the operator differs from the namespace %q the skill manifest declares", in.Namespace, c.Skill.Namespace)
+	}
 	for _, r := range in.AllowedRoles {
 		if !roleRE.MatchString(r) {
 			return nil, fmt.Errorf("allowed role %q is not a valid role name", r)
