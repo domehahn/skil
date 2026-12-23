@@ -80,6 +80,7 @@ type portableContract struct {
 
 type universalManifest struct {
 	Name           string   `json:"name" yaml:"name"`
+	Namespace      string   `json:"namespace,omitempty" yaml:"namespace,omitempty"`
 	Version        string   `json:"version" yaml:"version"`
 	Description    string   `json:"description" yaml:"description"`
 	Entrypoint     string   `json:"entrypoint" yaml:"entrypoint"`
@@ -108,7 +109,7 @@ func parseUniversal(data []byte) (skil.SkillContract, error) {
 	contract := skil.SkillContract{
 		Version: 1,
 		Skill: skil.SkillIdentity{
-			Name: manifest.Name, Version: manifest.Version, Description: manifest.Description,
+			Name: manifest.Name, Namespace: manifest.Namespace, Version: manifest.Version, Description: manifest.Description,
 		},
 		Owner: manifest.Owners[0], Entrypoint: manifest.Entrypoint,
 		Compatibility: &skil.Compatibility{Agents: manifest.CompatibleWith},

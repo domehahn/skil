@@ -183,3 +183,27 @@ security:
 		t.Fatal("portable contract without contract_version must remain invalid")
 	}
 }
+
+// skillspec skill.schema.json allows `namespace` in the universal manifest; skil accepted none, so a skil-built package could only be published to a
+// registry's default namespace. The namespace is optional (a manifest without one parses as before) and must match the skillspec pattern.
+func TestUniversalSkillManifestCarriesTheSkillspecNamespace(t *testing.T) {
+	base := "name: to-spec\nversion: 1.0.0\ndescription: Curated\nentrypoint: SKILL.md\nlicense: MIT\nowners: [adp-curation]\ncompatible_with: [all]\n"
+	contract, format, err := ParseWithFormat([]byte(base))
+	if err != nil || format != FormatUniversal || contract.Skill.Namespace != "" {
+		t.Fatalf("manifest without namespace: %v %s %q", err, format, contract.Skill.Namespace)
+	}
+	contract, format, err = ParseWithFormat([]byte(base + "namespace: upstream-mattpocock\n"))
+	if err != nil || format != FormatUniversal || contract.Skill.Namespace != "upstream-mattpocock" {
+		t.Fatalf("manifest with namespace: %v %s %q", err, format, contract.Skill.Namespace)
+	}
+	for _, bad := range []string{"Upstream", "../etc", "a/b", "-x", "a..b", ""} {
+		if _, _, err := ParseWithFormat([]byte(base + "namespace: \"" + bad + "\"\n")); err == nil {
+			t.Errorf("namespace %q accepted", bad)
+		}
+	}
+	// native skil contracts carry no namespace: still refused there
+	native := "version: 1\nskill:\n  name: s\n  namespace: x\n  description: d\n"
+	if _, _, err := ParseWithFormat([]byte(native)); err == nil {
+		t.Fatal("a namespace in a native contract was accepted")
+	}
+}
