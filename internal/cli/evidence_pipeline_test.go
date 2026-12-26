@@ -68,9 +68,15 @@ func writeKeys(t *testing.T, path string, m map[string]string) {
 // and prepares a distinct evidence-signing key.
 func newPipe(t *testing.T, withEval bool) *pipe {
 	t.Helper()
+	return newPipeFrom(t, fixture(t, "clean-skill"), withEval)
+}
+
+// newPipeFrom is newPipe for the package source directory src.
+func newPipeFrom(t *testing.T, src string, withEval bool) *pipe {
+	t.Helper()
 	p := &pipe{t: t, dir: t.TempDir()}
 	p.pkg = filepath.Join(p.dir, "skill.tgz")
-	out := mustOK(t, "package", "build", fixture(t, "clean-skill"), "--output", p.pkg)
+	out := mustOK(t, "package", "build", src, "--output", p.pkg)
 	var built map[string]string
 	_ = json.Unmarshal([]byte(out), &built)
 	p.pkgDigest = built["package_sha256"]

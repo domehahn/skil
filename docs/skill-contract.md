@@ -39,3 +39,27 @@ enforcement mechanism. See `schemas/skill-contract-v1.schema.json`,
 `tests/fixtures/clean-skill/skil.yaml`. The checked-in Draft 2020-12 schemas are
 compiled and applied at runtime; strict Go decoding and semantic consistency
 checks run after schema validation.
+
+## Artifact kind: skill or hook
+
+A package is a **skill** unless its contract says otherwise. A **hook** (a program a lifecycle runner executes in an isolated workload) states
+its kind and its contract; the members are the same in all three contract formats and follow skillspec `docs/artifact-kinds.md`:
+
+```yaml
+kind: hook
+hook:
+  events: [PreToolUse]              # hook points it may be bound to
+  input_contracts: [PreToolUse/v1]  # versioned inputs, <Name>/v<N>
+  output_contract: hook-decision/v1 # versioned answer
+  command: [bin/hook]               # argv; command[0] is a file of this package
+  timeout_seconds: 30               # 1..3600
+```
+
+- `kind` is absent, `skill` or `hook`. `hook` is never a default. `hook:` without `kind: hook` and `kind: hook` without `hook:` are errors.
+- `command[0]` is a clean relative path (no `..`, no backslash, not absolute) of a file that is in the package.
+- `skil evidence build|emit` signs the kind as `subject.artifact_type`: `skill-package` or `hook-package`. The admission (skgate) derives
+  the artifact kind from this signed member only, and a package admitted as one kind is never executed as the other.
+- The kind is never guessed. If any contract file of the package (`skill.yaml`, `skill.yml`, `skil.yaml`, `skil.yml`,
+  `.skil/contract.yaml`) is unreadable, repeats `kind`, holds a second YAML document, or the files state different kinds, no evidence is
+  issued. A hook package must have a contract that validates completely.
+- Scanning does not depend on the kind: a hook package runs through the same analyzers and the same required evidence checks as a skill.
