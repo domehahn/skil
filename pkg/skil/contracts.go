@@ -22,6 +22,40 @@ type SkillContract struct {
 	// can be authorized.
 	ReviewedRootDigest    string `json:"reviewed_root_digest,omitempty" yaml:"reviewed_root_digest,omitempty"`
 	ReviewedClosureDigest string `json:"reviewed_closure_digest,omitempty" yaml:"reviewed_closure_digest,omitempty"`
+	// Kind is the artifact kind of the package (skillspec docs/artifact-kinds.md): absent or "skill" for a skill, "hook" for a hook. A hook is
+	// never a default; it carries the hook contract in Hook. The kind is signed into the security evidence as subject.artifact_type.
+	Kind string        `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Hook *HookContract `json:"hook,omitempty" yaml:"hook,omitempty"`
+}
+
+// Artifact kinds of a package and the subject.artifact_type each is signed as.
+const (
+	KindSkill = "skill"
+	KindHook  = "hook"
+
+	ArtifactTypeSkillPackage = "skill-package"
+	ArtifactTypeHookPackage  = "hook-package"
+)
+
+// ArtifactKind is the kind the contract declares: "skill" when the member is absent.
+func (c SkillContract) ArtifactKind() string {
+	if c.Kind == "" {
+		return KindSkill
+	}
+	return c.Kind
+}
+
+// HookContract is the declared contract of a hook package (skillspec schemas/skill.schema.json `hook`).
+type HookContract struct {
+	// Events are the lifecycle events the hook may be bound to.
+	Events []string `json:"events" yaml:"events"`
+	// InputContracts are the versioned inputs it accepts ("<Name>/v<N>"); OutputContract is its versioned answer.
+	InputContracts []string `json:"input_contracts" yaml:"input_contracts"`
+	OutputContract string   `json:"output_contract" yaml:"output_contract"`
+	// Command is the argv of the hook; Command[0] is the relative path of a regular file of the package.
+	Command []string `json:"command" yaml:"command"`
+	// TimeoutSeconds is the upper bound of one invocation (1..3600).
+	TimeoutSeconds int `json:"timeout_seconds" yaml:"timeout_seconds"`
 }
 
 type ReviewedDependency struct {

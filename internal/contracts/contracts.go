@@ -34,6 +34,9 @@ func FindWithFormat(artifact skil.Artifact) (*skil.SkillContract, string, Format
 				if err != nil {
 					return nil, file.Path, "", fmt.Errorf("parse contract: %w", err)
 				}
+				if err := ValidateHookFiles(contract, artifact); err != nil {
+					return nil, file.Path, "", fmt.Errorf("parse contract: %w", err)
+				}
 				return &contract, file.Path, format, nil
 			}
 		}
@@ -76,17 +79,21 @@ type portableContract struct {
 	Compatibility   *skil.Compatibility  `json:"compatibility,omitempty" yaml:"compatibility,omitempty"`
 	Security        skil.SecurityPosture `json:"security" yaml:"security"`
 	Capabilities    *skil.Capabilities   `json:"capabilities,omitempty" yaml:"capabilities,omitempty"`
+	Kind            string               `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Hook            *skil.HookContract   `json:"hook,omitempty" yaml:"hook,omitempty"`
 }
 
 type universalManifest struct {
-	Name           string   `json:"name" yaml:"name"`
-	Namespace      string   `json:"namespace,omitempty" yaml:"namespace,omitempty"`
-	Version        string   `json:"version" yaml:"version"`
-	Description    string   `json:"description" yaml:"description"`
-	Entrypoint     string   `json:"entrypoint" yaml:"entrypoint"`
-	License        string   `json:"license,omitempty" yaml:"license,omitempty"`
-	Owners         []string `json:"owners" yaml:"owners"`
-	CompatibleWith []string `json:"compatible_with,omitempty" yaml:"compatible_with,omitempty"`
+	Name           string             `json:"name" yaml:"name"`
+	Namespace      string             `json:"namespace,omitempty" yaml:"namespace,omitempty"`
+	Version        string             `json:"version" yaml:"version"`
+	Description    string             `json:"description" yaml:"description"`
+	Entrypoint     string             `json:"entrypoint" yaml:"entrypoint"`
+	License        string             `json:"license,omitempty" yaml:"license,omitempty"`
+	Owners         []string           `json:"owners" yaml:"owners"`
+	CompatibleWith []string           `json:"compatible_with,omitempty" yaml:"compatible_with,omitempty"`
+	Kind           string             `json:"kind,omitempty" yaml:"kind,omitempty"`
+	Hook           *skil.HookContract `json:"hook,omitempty" yaml:"hook,omitempty"`
 }
 
 func isUniversalManifest(shape map[string]any) bool {
@@ -117,6 +124,7 @@ func parseUniversal(data []byte) (skil.SkillContract, error) {
 		Capabilities: skil.Capabilities{
 			Agent: skil.AgentCapability{ConfirmDestructive: true, ConfirmExternal: true},
 		},
+		Kind: manifest.Kind, Hook: manifest.Hook,
 	}
 	return contract, Validate(contract)
 }
@@ -142,6 +150,7 @@ func parsePortable(data []byte) (skil.SkillContract, error) {
 		Version: 1, Skill: skil.SkillIdentity{Name: portable.Name, Version: portable.Version, Description: portable.Description},
 		Owner: portable.Owner, Entrypoint: portable.Entrypoint, Compatibility: portable.Compatibility,
 		Security: &portable.Security, Capabilities: capabilities,
+		Kind: portable.Kind, Hook: portable.Hook,
 	}
 	return contract, Validate(contract)
 }
@@ -155,6 +164,9 @@ func Validate(c skil.SkillContract) error {
 	}
 	if strings.TrimSpace(c.Skill.Description) == "" {
 		return errors.New("skill.description is required")
+	}
+	if err := ValidateKind(c); err != nil {
+		return err
 	}
 	if c.Security != nil {
 		if c.Security.RequiresNetwork != c.Capabilities.Network.Outbound {

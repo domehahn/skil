@@ -158,13 +158,30 @@ func (a *App) buildEvidence(ctx context.Context, source string, bf buildFlags) (
 	if scan.Artifact.PackageDigest != art.PackageDigest {
 		return nil, errors.New("package changed while it was being analysed")
 	}
+	// The artifact kind is signed (subject.artifact_type) and decides what the package may ever be admitted and executed as. It is read from the
+	// loaded package and never guessed: an unreadable or ambiguous kind, or a hook without a valid hook contract, yields no evidence at all.
+	kind, err := contracts.DeclaredKind(art)
+	if err != nil {
+		return nil, err
+	}
+	if kind == skil.KindHook && (contract == nil || contract.ArtifactKind() != skil.KindHook) {
+		return nil, errors.New("artifact kind: the package declares a hook but the scan did not load its hook contract")
+	}
+	if kind != skil.KindHook && contract != nil && contract.ArtifactKind() == skil.KindHook {
+		return nil, errors.New("artifact kind: the scanned contract is a hook contract but the package does not declare a hook")
+	}
+	artifactType, err := contracts.ArtifactTypeOf(kind)
+	if err != nil {
+		return nil, err
+	}
 	scanBytes, err := json.MarshalIndent(scan, "", "  ")
 	if err != nil {
 		return nil, err
 	}
 	scanSum := sha256.Sum256(scanBytes)
 	in := evidence.PipelineInputs{
-		Scan: scan, ContractPresent: contract != nil, RunnerID: *bf.runnerID,
+		ArtifactType: artifactType,
+		Scan:         scan, ContractPresent: contract != nil, RunnerID: *bf.runnerID,
 		ScanResultDigest: "sha256:" + hex.EncodeToString(scanSum[:]),
 		ArtifactName:     art.Name, Now: time.Now(), TTL: *bf.expiresIn, TreeDigest: treeDigest,
 		Verification: evidence.VerificationSummaryV1{Mismatches: []string{"no skill contract: declared-vs-observed not verified"}},

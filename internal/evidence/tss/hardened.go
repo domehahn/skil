@@ -544,7 +544,12 @@ func (s *Service) rederive(h *Hardened, ev *evidence.SecurityEvidenceV1, req Sig
 		return nil, errors.New("the scan result is about another package than the evidence subject")
 	}
 	pkgHex := strings.TrimPrefix(ev.Subject.Digest, "sha256:")
-	pi := evidence.PipelineInputs{Scan: scan, ContractPresent: in.ContractPresent, Verification: ev.Verification, RunnerID: req.Proof.RunnerID,
+	// The artifact kind (subject.artifact_type) is the runner's reading of the package contract, like contract_present: the service does not see
+	// the package. It signs only the two types the pipeline issues; anything else is not re-derivable and refused.
+	if ev.Subject.ArtifactType != skil.ArtifactTypeSkillPackage && ev.Subject.ArtifactType != skil.ArtifactTypeHookPackage {
+		return nil, fmt.Errorf("the evidence subject has artifact type %q: only skill-package and hook-package evidence is signed", ev.Subject.ArtifactType)
+	}
+	pi := evidence.PipelineInputs{ArtifactType: ev.Subject.ArtifactType, Scan: scan, ContractPresent: in.ContractPresent, Verification: ev.Verification, RunnerID: req.Proof.RunnerID,
 		ScanResultDigest: sha(in.ScanResult), ArtifactName: ev.Subject.Name, ArtifactVersion: ev.Subject.Version, Now: ev.IssuedAt, TTL: ev.ExpiresAt.Sub(ev.IssuedAt),
 		TreeDigest: ev.Subject.TreeDigest, Declaration: ev.Skill, RequireNativeEvaluation: true, RejectStandInEvaluation: true, RejectScriptedOnlyEvaluation: true}
 	if len(in.VerifiedEvaluation) > 0 {
@@ -586,7 +591,7 @@ func (s *Service) rederive(h *Hardened, ev *evidence.SecurityEvidenceV1, req Sig
 	if !bytes.Equal(a, b) {
 		return nil, errors.New("the evidence is not what its inputs derive: a claim in it cannot be verified (complete, a check outcome, a finding or a count differs from the re-derivation)")
 	}
-	return []string{"scan_result: authenticity (bound to the registered runner key, version and workload only)", "contract_present: claimed by the runner", "verification: declared-vs-observed summary claimed by the runner", "skill declaration: claimed by the runner (its declared_in files are bound to the re-derived sbom digests)"}, nil
+	return []string{"scan_result: authenticity (bound to the registered runner key, version and workload only)", "contract_present: claimed by the runner", "artifact kind (subject.artifact_type): claimed by the runner from the package contract", "verification: declared-vs-observed summary claimed by the runner", "skill declaration: claimed by the runner (its declared_in files are bound to the re-derived sbom digests)"}, nil
 }
 
 // PeerFromRequest extracts the mTLS identity.

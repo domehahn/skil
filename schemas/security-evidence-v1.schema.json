@@ -40,7 +40,7 @@
         },
         "artifact_type": {
           "type": "string",
-          "enum": ["compiled-skill", "package", "skill-package", "directory", "mcp-server"]
+          "enum": ["compiled-skill", "package", "skill-package", "hook-package", "directory", "mcp-server"]
         },
         "name": {
           "type": "string"
