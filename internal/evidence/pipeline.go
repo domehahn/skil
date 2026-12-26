@@ -150,8 +150,11 @@ type PipelineInputs struct {
 	Declaration     *SkillDeclarationV1
 	ArtifactName    string
 	ArtifactVersion string
-	Now             time.Time
-	TTL             time.Duration
+	// ArtifactType is the signed subject.artifact_type: "skill-package" (the default when empty) or "hook-package" for a package whose
+	// contract declares `kind: hook`. Nothing else is accepted: the admission (skgate) derives the artifact kind from it.
+	ArtifactType string
+	Now          time.Time
+	TTL          time.Duration
 }
 
 func cov(scan skil.ScanResult, domain string) skil.CoverageState {
@@ -348,7 +351,15 @@ func BuildPipelineEvidence(in PipelineInputs) (*SecurityEvidenceV1, error) {
 	now := in.Now.UTC().Truncate(time.Second)
 	checks := EvaluateChecks(in)
 
-	base := NewSecurityEvidenceV1(in.Scan.Artifact.SubjectDigest(), "skill-package", in.ArtifactName, in.ArtifactVersion, in.Scan, nil)
+	artifactType := in.ArtifactType
+	switch artifactType {
+	case "":
+		artifactType = skil.ArtifactTypeSkillPackage
+	case skil.ArtifactTypeSkillPackage, skil.ArtifactTypeHookPackage:
+	default:
+		return nil, fmt.Errorf("pipeline evidence is issued for a skill-package or a hook-package, not for artifact type %q", in.ArtifactType)
+	}
+	base := NewSecurityEvidenceV1(in.Scan.Artifact.SubjectDigest(), artifactType, in.ArtifactName, in.ArtifactVersion, in.Scan, nil)
 	ev := base
 	if in.TreeDigest != "" {
 		if !digestRE.MatchString(in.TreeDigest) {
